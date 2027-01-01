@@ -14,6 +14,15 @@ A small, sharp launcher for macOS, Windows and Linux, written in [Blood](https:/
 | **Windows 11 x64** (Windows 10 21H2 / build 19044+ best-effort) | [Installer](https://anoma.ly/release/switchblade/desktop/stable/windows-x64-setup) · [Zip](https://anoma.ly/release/switchblade/desktop/stable/windows-x64-zip) |
 | **Linux x64**, Wayland or X11 | [AppImage](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-appimage) · [DEB](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-deb) · [RPM](https://anoma.ly/release/switchblade/desktop/stable/linux-x64-rpm) · [AUR](https://aur.archlinux.org/packages/switchblade-bin) · [Executable](https://anoma.ly/release/switchblade/desktop/stable/linux-x64) |
 
+### NixOS
+
+Added a Nix flake for Switchblade on x86_64 Linux. It builds from source and includes the desktop launcher and icons.
+```sh
+nix build .#switchblade
+nix profile add .#switchblade 
+```
+Verified the sandboxed build, installation into a temporary Nix profile, and an offscreen render with Mesa. On non-NixOS systems, the package may need a Nix-compatible Vulkan driver, such as one provided by nixGL.
+
 Or install with a package manager:
 
 ```sh
