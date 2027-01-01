@@ -62,6 +62,17 @@ cd switchblade
 ./scripts/build-linux.sh   # builds .build/switchblade
 ```
 
+With Nix flakes enabled on **Linux x64**, build or install from this checkout:
+
+```sh
+nix build .#switchblade
+nix profile add .#switchblade
+```
+
+The Nix package includes the desktop launcher entry and uses Nix for updates.
+On NixOS, enable `hardware.graphics` to provide the Vulkan driver. On other
+Linux distributions, use a Nix-compatible Vulkan driver, for example via nixGL.
+
 **Windows 11 x64** (Windows 10 21H2 / build 19044+ best-effort), from Git Bash with LLVM, the MSVC Build Tools and the Windows SDK:
 
 ```sh
