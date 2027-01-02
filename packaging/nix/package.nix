@@ -1,5 +1,7 @@
 {
   lib,
+  bloodSrc ? null,
+  callPackage,
   llvmPackages_22,
   fetchurl,
   runCommand,
@@ -57,11 +59,17 @@ let
     in
     lib.removeSuffix "\"" (lib.removePrefix prefix line);
   bloodVersion = toolchainPin "BLOOD_TAG";
+  bloodToolchain = callPackage ./blood.nix {
+    src = bloodSrc;
+    version = bloodVersion;
+    seedHash = toolchainPin "BLOOD_LINUX_TAR_SHA256";
+  };
   bloodRelease = fetchurl {
     url = "https://github.com/anomalyco/blood/releases/download/v${bloodVersion}/blood-${bloodVersion}-linux-x86_64.tar.gz";
     sha256 = toolchainPin "BLOOD_LINUX_TAR_SHA256";
   };
-  blood = runCommand "blood-toolchain-${bloodVersion}" { nativeBuildInputs = [ patchelf ]; } ''
+  blood = if bloodSrc != null then "${bloodToolchain}/bin" else bootstrapBlood;
+  bootstrapBlood = runCommand "blood-toolchain-${bloodVersion}" { nativeBuildInputs = [ patchelf ]; } ''
     mkdir -p "$out"
     tar -xzf ${bloodRelease} -C "$out" blood std-store LICENSE UNICODE-LICENSE.txt
     patchelf --set-interpreter ${stdenv.cc.bintools.dynamicLinker} \

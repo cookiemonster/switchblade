@@ -106,9 +106,35 @@ nix build .#switchblade
 nix profile add .#switchblade
 ```
 
+The flake builds Blood 0.0.30 and its standard library from
+[Victor's Blood mirror](https://code.overheid.nl/victor/blood), using the
+official GitHub release to bootstrap the compiler. Install it with
+`nix profile add .#blood`. Switchblade itself uses Blood 0.0.28 from the
+same mirror to match its locked dependencies.
+
 The Nix package includes the desktop launcher entry and uses Nix for updates.
 On NixOS, enable `hardware.graphics` to provide the Vulkan driver. On other
 Linux distributions, use a Nix-compatible Vulkan driver, for example via nixGL.
+
+To use your system's nixpkgs pin, add this repository as a source input
+in the consuming flake. Substitute the absolute path to your Git checkout:
+
+```nix
+inputs.switchblade = {
+  url = "git+file:///absolute/path/to/switchblade";
+  flake = false;
+};
+```
+
+In a NixOS module with `inputs` in scope, install the package with:
+
+```nix
+environment.systemPackages = [ (pkgs.callPackage inputs.switchblade { }) ];
+```
+
+For deployment, replace the local path with the `git+https://` URL of a
+mirror containing `default.nix` and commit the updated `flake.lock`.
+The build also fetches Blood, wgpu-native and Blood package dependencies.
 
 **Windows 11 x64** (Windows 10 21H2 / build 19044+ best-effort), from Git Bash with LLVM, the MSVC Build Tools and the Windows SDK:
 

@@ -1,5 +1,23 @@
 {
   "nodes": {
+    "blood": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798756139,
+        "narHash": "sha256-mNEDNGkjpdnr6GSf2+1aE/WUVuHYuYtnAm8KtZ4uTrk=",
+        "ref": "refs/tags/v0.0.30",
+        "rev": "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309",
+        "shallow": true,
+        "type": "git",
+        "url": "https://code.overheid.nl/victor/blood"
+      },
+      "original": {
+        "ref": "refs/tags/v0.0.30",
+        "shallow": true,
+        "type": "git",
+        "url": "https://code.overheid.nl/victor/blood"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1798703951,
@@ -18,7 +36,27 @@
     },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "blood": "blood",
+        "nixpkgs": "nixpkgs",
+        "switchbladeBlood": "switchbladeBlood"
+      }
+    },
+    "switchbladeBlood": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798615035,
+        "narHash": "sha256-zrrGGLIhVESmj6Yd/4zyQJtJrrpoHn4gO2+DwNsaMEE=",
+        "ref": "refs/tags/v0.0.28",
+        "rev": "c3b7430d145ebedb7248e0b92a86780d14c8c211",
+        "shallow": true,
+        "type": "git",
+        "url": "https://code.overheid.nl/victor/blood"
+      },
+      "original": {
+        "ref": "refs/tags/v0.0.28",
+        "shallow": true,
+        "type": "git",
+        "url": "https://code.overheid.nl/victor/blood"
       }
     }
   },
