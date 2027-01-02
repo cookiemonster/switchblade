@@ -322,3 +322,82 @@ test "activating Open in Browser opens the normalized URL live, skips Shell in d
         }
     }
 }
+
+test "explicit HTTP(S) URLs accept IDN and underscore hosts while rejecting unsafe hosts (#1729)" {
+    tu_expect("https://bücher.example/liste", "https://bücher.example/liste", true)
+    tu_expect("https://BÜCHER.example/liste", "https://bücher.example/liste", true)
+    tu_expect("https://bu\u{0308}cher.example/liste", "https://bücher.example/liste", true)
+    tu_expect("https://例え.jp/docs", "https://例え.jp/docs", true)
+    tu_expect("https://my_app.example.com/login", "https://my_app.example.com/login", true)
+    tu_expect("https://_dmarc.example.com", "https://_dmarc.example.com", true)
+    tu_expect("http://dev_box:8080/health", "http://dev_box:8080/health", true)
+
+    for bad in [
+        "https://_",
+        "https://_.example.com",
+        "https://example._",
+        "https://-bücher.example",
+        "https://bücher-.example",
+        "https://bücher..example",
+        "https://foo\u{200b}bar.com",
+        "https://foo\u{202e}bar.com",
+        "https://foo\u{00a0}bar.com",
+        "https://foo＠bar.com",
+        "https://foo!bar.com",
+        "ftp://bücher.example",
+        "javascript://my_app.example.com",
+        "my_app.com",
+        "bücher.com",
+    ] {
+        assert typed_url_parse(bad) is .None
+    }
+
+    let ctx = RootQueryContext { now_s: 1795608000, limit: 12 }
+    for q in ["https://bücher.example/liste", "https://my_app.example.com/login"] {
+        let rows = build_root_rows(CatalogIndex.demo(), SearchIndex.from_entries([]), builtin_commands_for(Platform.MacOS), [], builtin_quicklinks(), [], [], [], UsageStore.new(), OverrideStore.new(), q, SearchScope.Root, ctx)
+        assert rows.len() > 0 && row_is_typed_url(rows[0]) && rows[0].title == "Open in Browser"
+    }
+}
+
+test "Cmd+P ignores Open in Browser rows and does not pin the shared URL key (#2147)" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = al_launcher()
+        st.visible = true
+
+        // Control: a pinnable app row still pins via Cmd+P.
+        app_set_query_plain(mut st, "safari")
+        app_refresh_results(mut st, mut vs, host)
+        let app_i = for i: u64 in 0..st.rows.len() {
+            if st.rows[i].uri_key == "app:/Applications/Safari.app" { break i }
+        } else { 0 }
+        st.selected = app_i
+        assert row_can_pin(st.rows[st.selected])
+        app_handle_key(mut st, mut vs, host, 'p', MOD_CMD, 100)
+        assert OverrideStore.is_pinned(st.overrides, "app:/Applications/Safari.app")
+
+        // Unrelated typed URLs neither add nor toggle a favorite and emit no toast.
+        for url in ["https://alpha.example", "https://beta.example"] {
+            app_clear_toast(mut st)
+            app_set_query_plain(mut st, url)
+            app_refresh_results(mut st, mut vs, host)
+            let url_i = for i: u64 in 0..st.rows.len() {
+                if row_is_typed_url(st.rows[i]) { break i }
+            } else { 999 }
+            assert url_i < st.rows.len()
+            st.selected = url_i
+            assert !row_can_pin(st.rows[url_i])
+            app_handle_key(mut st, mut vs, host, 'p', MOD_CMD, 200)
+            assert !OverrideStore.is_pinned(st.overrides, TYPED_URL_URI_KEY)
+            assert st.overrides.pins == ["app:/Applications/Safari.app"]
+            assert st.overlay.toast == ""
+        }
+
+        // Direct action dispatch is also guarded (covers Cmd+P with the actions menu open).
+        let sel = st.selected
+        app_exec_root_action(mut st, mut vs, host, sel, RowActionKind.ToggleFavorite, 300)
+        assert !OverrideStore.is_pinned(st.overrides, TYPED_URL_URI_KEY)
+        assert st.overlay.toast == ""
+    }
+}

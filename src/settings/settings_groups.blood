@@ -237,7 +237,7 @@ priv fn app_settings_group_key(mut st: LauncherState, mut vs: LauncherViewState,
     if key == KEY_ESCAPE {
         app_close_settings_page(mut st)
     } else if key == KEY_RETURN {
-        app_settings_activate(mut st, mut vs, host, now_ns)
+        if !m.repeat { app_settings_activate(mut st, mut vs, host, now_ns) }
     } else if plain && (key == KEY_LEFT || key == KEY_RIGHT) {
         if settings_selected_row(st) is .Some(r) && r.cycles_for(st.platform) {
             app_settings_step(mut st, host, key == KEY_RIGHT, now_ns)

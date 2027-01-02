@@ -97,6 +97,20 @@ static void surface_pick_caps(
     if (out_alpha) *out_alpha = amode;
 }
 
+static void save_xcb_surface(Gui2LinuxGpu *g, const Gui2LinuxSurfaceDesc *sd) {
+    if (sd && sd->kind == GUI2_LINUX_SURFACE_XCB) g->xcb_surface = *sd;
+    else memset(&g->xcb_surface, 0, sizeof(g->xcb_surface));
+}
+
+static void drop_surface(Gui2LinuxGpu *g) {
+    if (g->surface) {
+        if (g->surface_configured) wgpuSurfaceUnconfigure(g->surface);
+        wgpuSurfaceRelease(g->surface);
+        g->surface = NULL;
+    }
+    g->surface_configured = false;
+}
+
 static void surface_configure(Gui2LinuxGpu *g, uint32_t pw, uint32_t ph) {
     if (g->headless || !g->surface) return;
     WGPUCompositeAlphaMode amode = WGPUCompositeAlphaMode_Auto;
@@ -186,6 +200,11 @@ bool sb_wgpu_configure_targets(Gui2LinuxGpu *g) {
     uint32_t pw = 0, ph = 0;
     sb_wgpu_target_dims(g, &pw, &ph);
 
+    if (!g->headless && !g->surface && g->xcb_surface.kind == GUI2_LINUX_SURFACE_XCB) {
+        g->surface = create_surface(g->instance, &g->xcb_surface);
+        if (!g->surface) return false;
+        g->surface_configured = false;
+    }
     if (!g->headless && g->surface && (!g->surface_configured || g->px_w != pw || g->px_h != ph)) {
         surface_configure(g, pw, ph);
     }
@@ -280,20 +299,21 @@ static void release_draw_buffers(Gui2LinuxGpu *g) {
     if (g->main_bg) { wgpuBindGroupRelease(g->main_bg); g->main_bg = NULL; }
     WGPUBuffer *bufs[] = {
         &g->uni_buf, &g->blur_buf, &g->frost_buf,
-        &g->quad_buf, &g->glyph_buf, &g->icon_buf, &g->stroke_buf, &g->clip_buf,
+        &g->quad_buf, &g->tri_buf, &g->glyph_buf, &g->icon_buf, &g->stroke_buf, &g->clip_buf,
     };
     for (size_t i = 0; i < sizeof(bufs) / sizeof(bufs[0]); i++) drop_buf(bufs[i]);
     free(g->quad_scratch);   g->quad_scratch = NULL;
     free(g->glyph_scratch);  g->glyph_scratch = NULL;
     free(g->icon_scratch);   g->icon_scratch = NULL;
     free(g->clip_scratch);   g->clip_scratch = NULL;
+    free(g->tri_scratch);    g->tri_scratch = NULL;
     free(g->stroke_scratch); g->stroke_scratch = NULL;
 }
 
 bool sb_wgpu_ensure_draw_buffers(Gui2LinuxGpu *g) {
     if (g->uni_buf && g->blur_buf && g->frost_buf &&
-        g->quad_buf && g->glyph_buf && g->icon_buf && g->stroke_buf && g->clip_buf &&
-        g->quad_scratch && g->glyph_scratch && g->icon_scratch && g->clip_scratch && g->stroke_scratch) {
+        g->quad_buf && g->tri_buf && g->glyph_buf && g->icon_buf && g->stroke_buf && g->clip_buf &&
+        g->quad_scratch && g->tri_scratch && g->glyph_scratch && g->icon_scratch && g->clip_scratch && g->stroke_scratch) {
         return true;
     }
     const WGPUBufferUsage uni = WGPUBufferUsage_Uniform, sto = WGPUBufferUsage_Storage;
@@ -303,16 +323,18 @@ bool sb_wgpu_ensure_draw_buffers(Gui2LinuxGpu *g) {
     ensure_buf(g->device, &g->quad_buf,   sto, (uint64_t)MAX_QUADS * sizeof(QuadInst));
     ensure_buf(g->device, &g->glyph_buf,  sto, (uint64_t)MAX_GLYPHS * sizeof(GlyphInst));
     ensure_buf(g->device, &g->icon_buf,   sto, (uint64_t)MAX_ICONS * sizeof(GlyphInst));
+    ensure_buf(g->device, &g->tri_buf,    sto, (uint64_t)MAX_TRIS * sizeof(TriInst));
     ensure_buf(g->device, &g->stroke_buf, sto, (uint64_t)MAX_STROKES * sizeof(StrokeInst));
     ensure_buf(g->device, &g->clip_buf,   sto, (uint64_t)MAX_CLIPS * sizeof(ClipRect));
     if (!g->quad_scratch)   g->quad_scratch   = (QuadInst *)calloc(MAX_QUADS, sizeof(QuadInst));
     if (!g->glyph_scratch)  g->glyph_scratch  = (GlyphInst *)calloc(MAX_GLYPHS, sizeof(GlyphInst));
     if (!g->icon_scratch)   g->icon_scratch   = (GlyphInst *)calloc(MAX_ICONS, sizeof(GlyphInst));
     if (!g->clip_scratch)   g->clip_scratch   = (ClipRect *)calloc(MAX_CLIPS, sizeof(ClipRect));
+    if (!g->tri_scratch)    g->tri_scratch    = (TriInst *)calloc(MAX_TRIS, sizeof(TriInst));
     if (!g->stroke_scratch) g->stroke_scratch = (StrokeInst *)calloc(MAX_STROKES, sizeof(StrokeInst));
     return g->uni_buf && g->blur_buf && g->frost_buf &&
-           g->quad_buf && g->glyph_buf && g->icon_buf && g->stroke_buf && g->clip_buf &&
-           g->quad_scratch && g->glyph_scratch && g->icon_scratch && g->clip_scratch && g->stroke_scratch;
+           g->quad_buf && g->tri_buf && g->glyph_buf && g->icon_buf && g->stroke_buf && g->clip_buf &&
+           g->quad_scratch && g->tri_scratch && g->glyph_scratch && g->icon_scratch && g->clip_scratch && g->stroke_scratch;
 }
 
 static bool make_atlas_tex(WGPUDevice dev, uint32_t w, uint32_t h, WGPUTextureFormat fmt,
@@ -352,7 +374,7 @@ bool sb_wgpu_ensure_atlases(Gui2LinuxGpu *g, uint32_t glyph_dim, uint32_t icon_w
         i_new = true;
     }
     if (g_new || i_new || !g->main_bg) {
-        WGPUBindGroupEntry bge[10];
+        WGPUBindGroupEntry bge[11];
         memset(bge, 0, sizeof(bge));
         bge[0].binding = 0; bge[0].buffer = g->uni_buf;    bge[0].size = sizeof(FrameUniforms);
         bge[1].binding = 1; bge[1].buffer = g->quad_buf;   bge[1].size = (uint64_t)MAX_QUADS * sizeof(QuadInst);
@@ -364,8 +386,9 @@ bool sb_wgpu_ensure_atlases(Gui2LinuxGpu *g, uint32_t glyph_dim, uint32_t icon_w
         bge[7].binding = 7; bge[7].textureView = g->icon_view;
         bge[8].binding = 8; bge[8].sampler = g->icon_samp;
         bge[9].binding = 9; bge[9].buffer = g->stroke_buf; bge[9].size = (uint64_t)MAX_STROKES * sizeof(StrokeInst);
+        bge[10].binding = 10; bge[10].buffer = g->tri_buf; bge[10].size = (uint64_t)MAX_TRIS * sizeof(TriInst);
         WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-        bgd.layout = g->main_bgl; bgd.entryCount = 10; bgd.entries = bge;
+        bgd.layout = g->main_bgl; bgd.entryCount = 11; bgd.entries = bge;
         WGPUBindGroup bg = wgpuDeviceCreateBindGroup(g->device, &bgd);
         if (!bg) return false;
         if (g->main_bg) wgpuBindGroupRelease(g->main_bg);
@@ -381,9 +404,15 @@ void gui2_linux_gpu_release_hidden(Gui2LinuxGpu *g) {
     // Uploads queued since the last frame pin their textures until a submit flushes them.
     if (g->queue) wgpuQueueSubmit(g->queue, 0, NULL);
     if (g->device) wgpuDevicePoll(g->device, true, NULL);
-    if (!g->headless && g->surface && g->surface_configured) {
-        wgpuSurfaceUnconfigure(g->surface);
-        g->surface_configured = false;
+    if (!g->headless && g->surface) {
+        if (g->xcb_surface.kind == GUI2_LINUX_SURFACE_XCB) {
+            // wgpuSurfaceUnconfigure alone keeps the Vulkan swapchain alive in wgpu-native v29;
+            // release the XCB surface while hidden and recreate it on the next configure.
+            drop_surface(g);
+        } else if (g->surface_configured) {
+            wgpuSurfaceUnconfigure(g->surface);
+            g->surface_configured = false;
+        }
     }
     release_target_resources(g, true);
     release_draw_buffers(g);
@@ -402,6 +431,7 @@ Gui2LinuxGpu *gui2_linux_gpu_create(const Gui2LinuxSurfaceDesc *surf, uint32_t w
     g->headless = (!surf || surf->kind == GUI2_LINUX_SURFACE_HEADLESS);
     g->panel_backing = !g->headless;
     g->buffer_scale = (!g->headless && surf && surf->buffer_scale > 1u) ? surf->buffer_scale : 1u;
+    save_xcb_surface(g, surf);
     g->light_bg = light_bg;
     g->target_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
 
@@ -427,7 +457,7 @@ Gui2LinuxGpu *gui2_linux_gpu_create(const Gui2LinuxSurfaceDesc *surf, uint32_t w
     if (!g->shader) { gui2_linux_gpu_destroy(g); return NULL; }
 
     // Group 0: main UI bindings
-    WGPUBindGroupLayoutEntry e0[10];
+    WGPUBindGroupLayoutEntry e0[11];
     memset(e0, 0, sizeof(e0));
     e0[0].binding = 0; e0[0].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment; e0[0].buffer.type = WGPUBufferBindingType_Uniform;
     for (uint32_t b = 1; b <= 4; b++) {
@@ -439,9 +469,10 @@ Gui2LinuxGpu *gui2_linux_gpu_create(const Gui2LinuxSurfaceDesc *surf, uint32_t w
     e0[8].binding = 8; e0[8].visibility = WGPUShaderStage_Fragment; e0[8].sampler.type = WGPUSamplerBindingType_Filtering;
 
     e0[9] = e0[1]; e0[9].binding = 9;
+    e0[10] = e0[1]; e0[10].binding = 10;
 
     WGPUBindGroupLayoutDescriptor b0 = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    b0.entryCount = 10; b0.entries = e0;
+    b0.entryCount = 11; b0.entries = e0;
     g->main_bgl = wgpuDeviceCreateBindGroupLayout(g->device, &b0);
 
     // Group 1 & 2: blur / frosted (uniform + texture + sampler)
@@ -464,6 +495,7 @@ Gui2LinuxGpu *gui2_linux_gpu_create(const Gui2LinuxSurfaceDesc *surf, uint32_t w
     pld.bindGroupLayoutCount = 3; pld.bindGroupLayouts = layouts_all;
     g->frost_pl = wgpuDeviceCreatePipelineLayout(g->device, &pld);
 
+    g->tri_pso    = sb_wgpu_make_pso(g->device, g->main_pl, g->shader, "tri_vs",    "tri_fs",    g->target_fmt, true);
     g->stroke_pso = sb_wgpu_make_pso(g->device, g->main_pl, g->shader, "stroke_vs", "stroke_fs", g->target_fmt, true);
     g->quad_pso  = sb_wgpu_make_pso(g->device, g->main_pl,  g->shader, "quad_vs",       "quad_fs",    g->target_fmt, true);
     g->glyph_pso = sb_wgpu_make_pso(g->device, g->main_pl,  g->shader, "glyph_vs",      "glyph_fs",   g->target_fmt, true);
@@ -471,7 +503,7 @@ Gui2LinuxGpu *gui2_linux_gpu_create(const Gui2LinuxSurfaceDesc *surf, uint32_t w
     g->blur_pso  = sb_wgpu_make_pso(g->device, g->blur_pl,  g->shader, "vs_fullscreen", "fs_blur",    g->target_fmt, false);
     g->scroll_pso = sb_wgpu_make_pso(g->device, g->frost_pl, g->shader, "vs_frosted",   "fs_scroll_vertical", g->target_fmt, false);
     g->frost_pso  = sb_wgpu_make_pso(g->device, g->frost_pl, g->shader, "vs_frosted",   "fs_frosted",         g->target_fmt, false);
-    if (!g->stroke_pso || !g->quad_pso || !g->glyph_pso || !g->icon_pso || !g->blur_pso || !g->scroll_pso || !g->frost_pso) {
+    if (!g->tri_pso || !g->stroke_pso || !g->quad_pso || !g->glyph_pso || !g->icon_pso || !g->blur_pso || !g->scroll_pso || !g->frost_pso) {
         gui2_linux_gpu_destroy(g); return NULL;
     }
 
@@ -493,12 +525,8 @@ Gui2LinuxGpu *gui2_linux_gpu_create(const Gui2LinuxSurfaceDesc *surf, uint32_t w
 
 bool gui2_linux_gpu_rebind_surface(Gui2LinuxGpu *g, const Gui2LinuxSurfaceDesc *sd, uint32_t width_pt, uint32_t height_pt, float scale) {
     if (!g || g->headless) return false;
-    if (g->surface) {
-        if (g->surface_configured) wgpuSurfaceUnconfigure(g->surface);
-        wgpuSurfaceRelease(g->surface);
-        g->surface = NULL;
-    }
-    g->surface_configured = false;
+    drop_surface(g);
+    save_xcb_surface(g, NULL);
     if (width_pt > 0) g->width_pt = width_pt;
     if (height_pt > 0) g->height_pt = height_pt;
     g->scale = valid_scale(scale, g->scale);
@@ -509,6 +537,7 @@ bool gui2_linux_gpu_rebind_surface(Gui2LinuxGpu *g, const Gui2LinuxSurfaceDesc *
     g->buffer_scale = sd->buffer_scale > 1u ? sd->buffer_scale : 1u;
     g->surface = create_surface(g->instance, sd);
     if (!g->surface) return false;
+    save_xcb_surface(g, sd);
     return sb_wgpu_configure_targets(g);
 }
 
@@ -691,6 +720,7 @@ void gui2_linux_gpu_destroy(Gui2LinuxGpu *g) {
     if (g->blur_pso)    wgpuRenderPipelineRelease(g->blur_pso);
     if (g->icon_pso)    wgpuRenderPipelineRelease(g->icon_pso);
     if (g->glyph_pso)   wgpuRenderPipelineRelease(g->glyph_pso);
+    if (g->tri_pso)     wgpuRenderPipelineRelease(g->tri_pso);
     if (g->stroke_pso)  wgpuRenderPipelineRelease(g->stroke_pso);
     if (g->quad_pso)    wgpuRenderPipelineRelease(g->quad_pso);
     if (g->frost_pl)    wgpuPipelineLayoutRelease(g->frost_pl);

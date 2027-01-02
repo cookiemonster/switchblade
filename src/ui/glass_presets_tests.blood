@@ -269,3 +269,127 @@ test "corrupt glass-presets.tsv fails closed and demo mode never writes to disk"
         }
     }
 }
+
+test "switching built-in glass presets preserves the chosen Windows backdrop" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = "${std.sys.temp_dir()}/sb-glass-bd-${std.sys.Process.pid()}-${std.perf.now_ns()}"
+            let _ = std.sys.Fs.remove_tree(tmp) ?? ()
+            defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+            let home = resolve_store_home("/fixture", tmp)
+            std.sys.Fs.make_dir_all(host_config_dir(home))?
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = test_launcher(ViewMode.Root, false)
+            st.home = home.clone()
+            st.platform = Platform.Windows
+            st.panel.glass = GlassConfig.for_preset_in(GlassPreset.Dusk, Theme.Dark)
+            st.panel.glass.backdrop = GlassBackdrop.Mica
+
+            // Settings row step, direct preset apply (chip/menu), and bracket shortcut all keep Mica.
+            app_settings_step_glass(mut st, host, true)
+            assert st.panel.glass.preset is GlassPreset.Obsidian && st.panel.glass.backdrop is GlassBackdrop.Mica
+
+            let mist = GlassSlots.select(st.panel.glass_slots, glass_preset_id(GlassPreset.Mist)) ?? GlassConfig {}
+            app_apply_glass_preset(mut st, host, mist)
+            assert st.panel.glass.preset is GlassPreset.Mist && st.panel.glass.backdrop is GlassBackdrop.Mica
+
+            app_handle_key(mut st, mut vs, host, ']', MOD_CMD, 100)
+            assert st.panel.glass.backdrop is GlassBackdrop.Mica
+
+            // Persisted glass.tsv also retains Mica across reload.
+            let slots = load_glass_slots(home, false)
+            assert load_glass_config(home, 0, mut slots, false).backdrop is GlassBackdrop.Mica
+
+            // Deleting the active saved preset falls back to Dusk while keeping its backdrop.
+            st.panel.glass.backdrop = GlassBackdrop.Acrylic
+            app_glass_new_preset(mut st, host, "Win Custom", 200)
+            let sid = st.panel.glass_slots.presets[0].id
+            app_glass_delete_preset(mut st, host, sid, 210)
+            assert st.panel.glass.preset is GlassPreset.Dusk && st.panel.glass.backdrop is GlassBackdrop.Acrylic
+        }
+    }
+}
+
+test "deleting an edited Glass Studio preset after a slider move returns to Dusk across reload (#1899)" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let td = std.r#test.TempDir.with_prefix("sb-glass-del-edit")?
+            let home = resolve_store_home("/fixture", td.path().clone())
+            defer { let _ = std.r#test.TempDir.close(move td) ?? () }
+            std.sys.Fs.make_dir_all(host_config_dir(home))?
+            let host = HostHandle { raw: 0 }
+            let st = test_launcher(ViewMode.Root, false)
+            st.home = home.clone()
+            st.platform = Platform.MacOS
+
+            st.panel.glass = GlassConfig { preset: GlassPreset.Custom, fill_r: 200, fill_g: 20, fill_b: 30 }
+            app_glass_new_preset(mut st, host, "Crimson", 10)
+            let id_a = st.panel.glass_slots.presets[0].id
+
+            st.panel.glass = GlassConfig { preset: GlassPreset.Custom, fill_r: 20, fill_g: 120, fill_b: 210 }
+            app_glass_new_preset(mut st, host, "Cerulean", 20)
+            let id_b = st.panel.glass_slots.presets[1].id
+
+            // Select Crimson, then mimic a slider move (clears preset to Custom, keeps editing_id).
+            let crimson = GlassSlots.select(st.panel.glass_slots, id_a) ?? GlassConfig {}
+            app_apply_glass_preset(mut st, host, crimson)
+            assert st.panel.glass_slots.editing_id == id_a
+            st.panel.glass = GlassConfig { preset: GlassPreset.Custom, shadow_opacity: 0.85, ..st.panel.glass }
+
+            // Deleting an unrelated preset leaves the edited glass and editing_id intact.
+            app_handle_glass_menu(mut st, host, HostMenuEvent.GlassDelete, id_b.to_i32(), 30)
+            assert st.panel.glass_slots.presets.len() == 1
+            assert st.panel.glass.preset is GlassPreset.Custom
+            assert st.panel.glass.fill_r == 200
+            assert st.panel.glass_slots.editing_id == id_a
+
+            // Deleting the preset currently being edited switches back to Dusk and rewrites glass.tsv.
+            app_handle_glass_menu(mut st, host, HostMenuEvent.GlassDelete, id_a.to_i32(), 40)
+            let dusk = GlassConfig.for_preset_in(GlassPreset.Dusk, st.panel.glass_slots.theme)
+            assert st.panel.glass_slots.presets.is_empty()
+            assert st.panel.glass_slots.editing_id == 0
+            assert st.panel.glass.preset is GlassPreset.Dusk
+            assert st.panel.glass.fill_r == dusk.fill_r
+
+            let reloaded_slots = load_glass_slots(home, false)
+            let reloaded = load_glass_config(home, 0, mut reloaded_slots, false)
+            assert reloaded_slots.presets.is_empty()
+            assert reloaded.preset is GlassPreset.Dusk
+            assert reloaded.fill_r == dusk.fill_r && reloaded.fill_g == dusk.fill_g && reloaded.fill_b == dusk.fill_b
+        }
+    }
+}
+
+test "live glass.preset switch and reset clear editing_id so deleting an old preset keeps edits (#2144)" {
+    provide { std.sys.Host, std.os.Libc, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Root, true)
+        st.platform = Platform.MacOS
+
+        app_glass_new_preset(mut st, host, "Amber", 10)
+        let amber_id = st.panel.glass_slots.presets[0].id
+        assert st.panel.glass_slots.editing_id == amber_id
+
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("glass.preset", "\"mist\""), 20))
+        assert st.panel.glass.preset is GlassPreset.Mist
+        assert st.panel.glass_slots.editing_id == 0
+
+        // Simulate tweaking a slider after switching to Mist, then delete the inactive saved preset.
+        st.panel.glass = GlassConfig { preset: GlassPreset.Custom, shadow_opacity: 0.72, ..st.panel.glass }
+        app_handle_glass_menu(mut st, host, HostMenuEvent.GlassDelete, amber_id.to_i32(), 30)
+        assert st.panel.glass_slots.presets.is_empty()
+        assert st.panel.glass.preset is GlassPreset.Custom
+        assert st.panel.glass.shadow_opacity == 0.72
+        assert st.panel.glass_slots.editing_id == 0
+
+        // Resetting glass.preset from a saved preset also clears editing_id.
+        app_glass_new_preset(mut st, host, "Slate", 40)
+        let slate_id = st.panel.glass_slots.presets[0].id
+        assert st.panel.glass_slots.editing_id == slate_id
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, "{\"op\":\"config.reset\",\"key\":\"glass.preset\"}", 50))
+        assert st.panel.glass.preset is GlassPreset.Dusk
+        assert st.panel.glass_slots.editing_id == 0
+    }
+}

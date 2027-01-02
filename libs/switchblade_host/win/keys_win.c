@@ -1,7 +1,7 @@
 // Windows shortcut hooks: Hyperkey, Alt+Tab switcher, Copilot key, double-tap summon, and recorder.
 //
 // One WH_KEYBOARD_LL hook serves all five features and exists only while at least one is on:
-// - Hyperkey turns Caps Lock (or Right Ctrl / Right Alt / Right Shift) into Ctrl+Alt+Win (optionally +Shift).
+// - Hyperkey turns Caps Lock (or Left/Right Ctrl, Alt, or Shift) into Ctrl+Alt+Win (optionally +Shift).
 //   Its own key is swallowed; pressing it injects the missing modifiers so the chord
 //   reaches the focused app, and releasing the Hyper key lifts them again. A quick tap can send
 //   Escape or toggle Caps Lock. Nothing is logged.
@@ -47,8 +47,9 @@ extern uint64_t blood_win_post_recorder_key(uint64_t host, uint32_t vk, uint32_t
                                             uint32_t extended, uint32_t mods, uint32_t down,
                                             uint32_t repeat);
 
+#define SB_HK_QUICK_MASK 3u
 #define SB_HK_KEY_OFFSET 4u
-#define SB_HK_KEY_MASK 3u
+#define SB_HK_KEY_MASK 15u
 #define SB_HK_QUICK_ESCAPE 1u
 #define SB_HK_QUICK_CAPS 2u
 #define SB_HK_QUICK_NS 1000000000ull
@@ -641,7 +642,7 @@ uint64_t switchblade_mac_hyperkey_set(uint64_t host, uint64_t config, const uint
     (void)marker_len;
     bool on = (config & SWITCHBLADE_HYPERKEY_ON) != 0u;
     uint32_t shift = (config & SWITCHBLADE_HYPERKEY_SHIFT) != 0u ? 1u : 0u;
-    uint32_t quick = (uint32_t)((config >> 2) & SB_HK_KEY_MASK);
+    uint32_t quick = (uint32_t)((config >> 2) & SB_HK_QUICK_MASK);
     uint32_t key = (uint32_t)((config >> SB_HK_KEY_OFFSET) & SB_HK_KEY_MASK);
     if (quick > SB_HK_QUICK_CAPS) quick = 0u;
     AcquireSRWLockExclusive(&g_hk_lock);

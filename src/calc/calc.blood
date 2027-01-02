@@ -1,6 +1,6 @@
 /// Pure inline arithmetic calculator for Switchblade.
 /// Supports + - * / % ^ (right-associative), unary +/-, parentheses, decimals, base literals (0x/0b/0o),
-/// math functions (sqrt..round, min, max), constants (pi/π, tau/τ, e), postfix n! / squared / cubed,
+/// math functions (sqrt..round, min, max, sum, avg, median), constants (pi/π, tau/τ, e), postfix n! / squared / cubed,
 /// prefix multipliers (half/quarter/third/double/triple), percentage phrases, base conversions,
 /// thousands separators (, and _), magnitude suffixes, and natural operator words.
 namespace switchblade
@@ -19,11 +19,24 @@ priv struct CalcParser { tokens: Vec<CalcTok>, pos: u64, depth: u64 }
 
 priv const MAX_CALC_DEPTH: u64 = 128
 
+@budget(max_heap_allocs: 0)
+priv fn calc_tok_ends_val(tokens: Vec<CalcTok>) -> bool {
+    if tokens.len() == 0 { return false }
+    match tokens[tokens.len() - 1] {
+        CalcTok.Num { value: _ } | CalcTok.Const { value: _ }
+        | CalcTok.Close | CalcTok.Bang | CalcTok.Squared | CalcTok.Cubed => true,
+        _ => false,
+    }
+}
+
 priv fn is_bare_tokens(tokens: Vec<CalcTok>) -> bool {
     let n: u64 = tokens.len()
-    n == 0
-        || (n == 1 && tokens[0] is CalcTok.Num { value: _ })
-        || (n == 2 && (tokens[0] is CalcTok.Plus || tokens[0] is CalcTok.Minus) && tokens[1] is CalcTok.Num { value: _ })
+    if n == 0 { return true }
+    let i: u64 = if tokens[0] is CalcTok.Plus || tokens[0] is CalcTok.Minus { 1 } else { 0 }
+    if i >= n { return false }
+    let trailing_angle = i + 2 == n && (tokens[i + 1] is CalcTok.Deg || tokens[i + 1] is CalcTok.Rad)
+    if tokens[i] is CalcTok.Num { value: _ } { return i + 1 == n || trailing_angle }
+    tokens[i] is CalcTok.Const { value: _ } && trailing_angle
 }
 
 priv fn parse_expr_val(mut p: CalcParser) -> Option<CalcVal> {
@@ -84,10 +97,22 @@ priv fn parse_term(mut p: CalcParser) -> Option<CalcVal> {
     let acc: f64 = first.value
     let scale: f64 = calc_val_scale(first)
     let prev_pct: bool = first.from_pct
+    let prev_angle: bool = false
     let ok: bool = true
     while p.pos < p.tokens.len() {
         let tok: CalcTok = p.tokens[p.pos]
-        if tok is CalcTok.Of || tok is CalcTok.Off || tok is CalcTok.On {
+        if tok is CalcTok.Deg || tok is CalcTok.Rad {
+            if prev_angle || prev_pct {
+                ok = false
+                break ()
+            }
+            p.pos = p.pos + 1
+            if tok is CalcTok.Deg {
+                acc = acc * (CALC_PI / 180.0)
+                scale = scale * (CALC_PI / 180.0)
+            }
+            prev_angle = true
+        } else if tok is CalcTok.Of || tok is CalcTok.Off || tok is CalcTok.On {
             if !prev_pct {
                 ok = false
                 break ()
@@ -116,8 +141,9 @@ priv fn parse_term(mut p: CalcParser) -> Option<CalcVal> {
                     acc = acc / rv.value
                     scale = std.num.max(scale, acc.abs() * rs) / rv.value.abs()
                 } else if rem_f64(acc, rv.value) is .Some(rm) {
+                    let exact_int = acc == trunc_f64(acc) && rv.value == trunc_f64(rv.value)
                     acc = rm
-                    scale = if rm == 0.0 { 0.0 } else { std.num.max(scale, rm.abs()) }
+                    scale = if rm == 0.0 { 0.0 } else if exact_int { rm.abs() } else { std.num.max(scale, rm.abs()) }
                 } else {
                     ok = false
                     break ()
@@ -157,7 +183,13 @@ priv fn parse_unary(mut p: CalcParser) -> Option<CalcVal> {
     }
     if tok is CalcTok.Func { kind: fk } && (p.pos + 1 >= p.tokens.len() || !(p.tokens[p.pos + 1] is CalcTok.Open)) {
         let v = parse_unary_next(mut p) ?? return .None
-        let out = calc_apply_fn(fk, v.value) ?? return .None
+        let arg = v.value
+        if p.pos < p.tokens.len() && (p.tokens[p.pos] is CalcTok.Deg || p.tokens[p.pos] is CalcTok.Rad) {
+            if v.from_pct { return .None }
+            if p.tokens[p.pos] is CalcTok.Deg { arg = arg * (CALC_PI / 180.0) }
+            p.pos = p.pos + 1
+        }
+        let out = calc_apply_fn(fk, arg) ?? return .None
         return .Some(CalcVal { value: out, from_pct: false })
     }
     parse_power(mut p)
@@ -219,31 +251,7 @@ priv fn parse_primary(mut p: CalcParser) -> Option<CalcVal> {
         return .Some(CalcVal { value: v, from_pct: false })
     }
     if tok is CalcTok.Func { kind: fk } && p.pos + 1 < p.tokens.len() && p.tokens[p.pos + 1] is CalcTok.Open {
-        p.pos = p.pos + 2
-        if fk is CalcFn.Min || fk is CalcFn.Max {
-            let best: f64 = parse_expr(mut p) ?? return .None
-            if !is_finite_f64(best) { return .None }
-            let count: u64 = 1
-            while p.pos < p.tokens.len() && p.tokens[p.pos] is CalcTok.Comma {
-                p.pos = p.pos + 1
-                let nxt: f64 = parse_expr(mut p) ?? return .None
-                if !is_finite_f64(nxt) { return .None }
-                best = if fk is CalcFn.Min { std.num.min(best, nxt) } else { std.num.max(best, nxt) }
-                count = count + 1
-            }
-            if count >= 2 && p.pos < p.tokens.len() && p.tokens[p.pos] is CalcTok.Close {
-                p.pos = p.pos + 1
-                return .Some(CalcVal { value: best, from_pct: false })
-            }
-            return .None
-        }
-        let arg: f64 = parse_expr(mut p) ?? return .None
-        if p.pos < p.tokens.len() && p.tokens[p.pos] is CalcTok.Close {
-            p.pos = p.pos + 1
-            let out = calc_apply_fn(fk, arg) ?? return .None
-            return .Some(CalcVal { value: out, from_pct: false })
-        }
-        return .None
+        return calc_parse_fn_call(mut p, fk)
     }
     if tok is CalcTok.Open {
         p.pos = p.pos + 1
@@ -358,6 +366,29 @@ priv fn calc_find_what_pct_sep(sq: str) -> Option<(u64, u64)> {
     .None
 }
 
+/// Strip a single trailing percent marker (`%`, ` percent`, or ` percentage`) ending at `end`.
+priv fn calc_strip_pct_suffix(sq: str, end: u64) -> Option<u64> {
+    if end >= 1 && calc_pct_word_len(sq, end - 1) == 1 { return .Some(end - 1) }
+    if end >= 8 && sq.byte(end - 8) == ' ' && calc_pct_word_len(sq, end - 7) == 7 { return .Some(end - 8) }
+    if end >= 11 && sq.byte(end - 11) == ' ' && calc_pct_word_len(sq, end - 10) == 10 { return .Some(end - 11) }
+    .None
+}
+
+/// Match a full squashed reverse-percentage query `<part> is <rate><pct> of what[?]`,
+/// returning `(part_end, rate_end)` where `rate` begins at `part_end + 4`.
+priv fn calc_find_rev_pct(sq: str) -> Option<(u64, u64)> {
+    let end = if sq.len() > 0 && sq.byte(sq.len() - 1) == '?' {
+        std.text.rskip_bytes(sq, sq.len() - 1, std.text.is_ascii_space)
+    } else {
+        sq.len()
+    }
+    if end < 8 || !sq[0..end].ends_with(" of what") { return .None }
+    let rate_end = calc_strip_pct_suffix(sq, end - 8) ?? return .None
+    let is_pos = std.text.find_sub_in(sq, 0, rate_end, " is ") ?? return .None
+    if is_pos == 0 || is_pos + 4 >= rate_end { return .None }
+    .Some((is_pos, rate_end))
+}
+
 priv fn calc_chg_pct_pfx_len(sq: str) -> u64 {
     let pw = calc_pct_word_len(sq, 0)
     if pw == 0 || pw + 1 >= sq.len() || sq.byte(pw) != ' ' { return 0 }
@@ -391,6 +422,15 @@ priv fn calc_eval_special(trimmed: str, style: NumberStyle) -> Option<CalcAnswer
         let pct = (a.value / b.value) * 100.0
         if !is_finite_f64(pct) { return .None }
         return .Some(CalcAnswer { expr: trimmed.clone(), formatted: "${format_calc_number(pct)}%", raw_value: pct })
+    }
+    if calc_find_rev_pct(sq) is .Some((part_end, rate_end)) {
+        let part = calc_eval_sub(sq[0..part_end], true, style) ?? return .None
+        let rate = calc_eval_sub(sq[(part_end + 4)..rate_end], true, style) ?? return .None
+        if rate.from_pct || rate.value == 0.0 { return .None }
+        let whole = (part.value / rate.value) * 100.0
+        if !is_finite_f64(whole) { return .None }
+        let out = if whole == 0.0 { 0.0 } else { whole }
+        return .Some(CalcAnswer { expr: trimmed.clone(), formatted: format_calc_number(out), raw_value: out })
     }
     let chg_len = calc_chg_pct_pfx_len(sq)
     if chg_len > 0 {

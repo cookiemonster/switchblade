@@ -43,8 +43,9 @@ priv fn app_unlink_evicted_clip_files(mut st: LauncherState) needs { Store } {
     app_unlink_clip_paths(st, evicted)
 }
 
-priv fn app_after_clip_recorded(mut st: LauncherState, keep: Option<ClipId>) needs { Store, KeyStore, crypto.Crypto, std.sys.Clock } {
-    if app_save_clipboard(st) {
+priv fn app_commit_clip_recorded(mut st: LauncherState, keep: Option<ClipId>) -> bool needs { Store, KeyStore, crypto.Crypto, std.sys.Clock } {
+    let saved = app_save_clipboard(st)
+    if saved {
         app_unlink_evicted_clip_files(mut st)
     }
     if st.mode is ViewMode.Clipboard { app_refresh_clip_keep(mut st, keep) }
@@ -52,6 +53,11 @@ priv fn app_after_clip_recorded(mut st: LauncherState, keep: Option<ClipId>) nee
         app_sync_live_widgets(mut st, now_epoch_s())
         st.dirty = true
     }
+    saved
+}
+
+priv fn app_after_clip_recorded(mut st: LauncherState, keep: Option<ClipId>) needs { Store, KeyStore, crypto.Crypto, std.sys.Clock } {
+    let _ = app_commit_clip_recorded(mut st, keep)
 }
 
 /// Resolve a local image preview path for the selected plain-text Clipboard row once per selection.
@@ -184,17 +190,51 @@ priv fn app_set_clip_recording(mut st: LauncherState, host: HostHandle, on: bool
     host_clipboard_watch(host, on)
 }
 
+@derive(Eq, Copy)
+priv enum ClipTextInsert {
+    Recorded,
+    Paused,
+    IgnoredApp,
+    TooLarge,
+    Empty,
+    Sensitive,
+    IgnoredPattern,
+}
+
+/// Insert or promote a plain-text clip through the shared ignore-policy and `ClipboardHistory.record`
+/// path, attaching source provenance when recorded. Callers persist via `app_commit_clip_recorded`
+/// (after optionally capturing rich host formats).
+priv fn app_try_insert_clip_text(
+    mut st: LauncherState,
+    text: str,
+    src_id: str,
+    src_name: str,
+    now_s: i64,
+) -> ClipTextInsert {
+    if !st.clipboard.recording { return ClipTextInsert.Paused }
+    if clip_should_skip_source(st.overrides, src_id, src_name) { return ClipTextInsert.IgnoredApp }
+    if text.len() > CLIP_MAX_BYTES { return ClipTextInsert.TooLarge }
+    if clip_is_blank(text) { return ClipTextInsert.Empty }
+    if clip_should_skip_text(st.overrides, text) {
+        return if st.overrides.ignore_secrets && clip_contains_secret(text) {
+            ClipTextInsert.Sensitive
+        } else {
+            ClipTextInsert.IgnoredPattern
+        }
+    }
+    if !ClipboardHistory.record(mut st.clipboard, text, now_s) { return ClipTextInsert.Empty }
+    clip_set_top_source(mut st.clipboard, src_id, src_name)
+    ClipTextInsert.Recorded
+}
+
 priv fn app_poll_clipboard(mut st: LauncherState, host: HostHandle, mut clip_buf: [u8]) needs { AppServices, std.sys.Fs, std.sys.Clock } {
     if st.clipboard.recording {
         let keep = app_selected_clip_id(st)
         if host_poll_clipboard_into(host, mut clip_buf) is .Some(text) {
             let (sb, sn) = host_clipboard_source(host)
-            if !clip_should_skip_source(st.overrides, sb, sn) && !clip_should_skip_text(st.overrides, text) {
-                if ClipboardHistory.record(mut st.clipboard, text, now_epoch_s()) {
-                    clip_set_top_source(mut st.clipboard, sb, sn)
-                    app_clip_capture_rich(mut st, host)
-                    app_after_clip_recorded(mut st, keep)
-                }
+            if app_try_insert_clip_text(mut st, text, sb, sn, now_epoch_s()) is ClipTextInsert.Recorded {
+                app_clip_capture_rich(mut st, host)
+                app_after_clip_recorded(mut st, keep)
             }
         } else {
             let (pre_bid, pre_name) = app_known_frontmost_source(st, host)

@@ -238,3 +238,215 @@ test "rejected secret, rich, concealed paste, cached image, and inline root writ
         inst.close()
     } }
 }
+
+test "plugin paste honors hide=false and preserves HTML formatting (#1744, #1745)" {
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { Clipboard.Sim } {
+        let host = HostHandle { raw: 1 }
+        let grants = plugin.Grants { clipboard: .Write }
+        let ctx = PluginClipContext { slug: "fmt", title: "Formatter", instance_id: 11, grants, is_root: false }
+
+        // Plain text paste with hide: false leaves the panel open; hide: true closes it.
+        let st = test_launcher(ViewMode.Plugin, false)
+        st.visible = true
+        let (d1, h1) = plugin_apply_clip_paste(mut st, host, ctx, plugin.ReqId { raw: 1 }, plugin.Clip { text: "first" }, false, 1_000_000)
+        assert d1 is .Some(.PasteDone { result: .Ok(()), .. }) && !h1 && st.visible
+
+        let (d2, h2) = plugin_apply_clip_paste(mut st, host, ctx, plugin.ReqId { raw: 2 }, plugin.Clip { text: "second" }, true, 2_000_000)
+        assert d2 is .Some(.PasteDone { result: .Ok(()), .. }) && !h2 && !st.visible
+
+        // HTML clip uses the rich paste path and also respects hide: false / hide: true.
+        st.visible = true
+        let rich = plugin.Clip { text: "hello", html: "<em>hello</em>" }
+        let (d3, h3) = plugin_apply_clip_paste(mut st, host, ctx, plugin.ReqId { raw: 3 }, rich, false, 3_000_000)
+        assert d3 is .Some(.PasteDone { result: .Ok(()), .. }) && !h3 && st.visible
+
+        let (d4, h4) = plugin_apply_clip_paste(mut st, host, ctx, plugin.ReqId { raw: 4 }, rich, true, 4_000_000)
+        assert d4 is .Some(.PasteDone { result: .Ok(()), .. }) && !h4 && !st.visible
+
+        let ws = ClipboardSimControl.writes()
+        assert ws.len() == 4
+        assert ws[0].tag == "paste" && ws[0].value == "first"
+        assert ws[1].tag == "paste" && ws[1].value == "second"
+        assert ws[2].tag == "paste_rich" && ws[2].value == "hello"
+        assert ws[3].tag == "paste_rich" && ws[3].value == "hello"
+
+        // Refused rich paste falls back to writing both plain text and the HTML flavor (not RTF).
+        st.visible = true
+        ClipboardSimControl.set_reject_pastes(true)
+        let _ = plugin_apply_clip_paste(mut st, host, ctx, plugin.ReqId { raw: 5 }, rich, false, 5_000_000)
+        assert st.visible
+        assert ClipboardSimControl.read_text() == "hello"
+        assert ClipboardSimControl.read_rich(ClipRichFormat.Html) == "<em>hello</em>"
+        assert ClipboardSimControl.read_rich(ClipRichFormat.Rtf) == ""
+        ClipboardSimControl.set_reject_pastes(false)
+
+        // Concealed clip with HTML pastes only concealed plain text (never rich HTML).
+        let sec = plugin.Clip { text: "tok", html: "<b>tok</b>", concealed: true }
+        let (d6, h6) = plugin_apply_clip_paste(mut st, host, ctx, plugin.ReqId { raw: 6 }, sec, false, 6_000_000)
+        assert d6 is .Some(.PasteDone { result: .Ok(()), .. }) && !h6
+        let ws2 = ClipboardSimControl.writes()
+        let last = ws2[ws2.len() - 1]
+        assert last.tag == "paste_secret" && last.secret && last.value == "tok"
+        assert st.visible
+    } }
+}
+
+test "plugin concealed paste uses secret paste-back, honors hide, and reports failures (#1746)" {
+    let host = HostHandle { raw: 1 }
+    let grants = plugin.Grants { clipboard: .Write, notify: true }
+    let ctx = PluginClipContext { slug: "vault", title: "Vault", instance_id: 19, grants: grants.clone(), is_root: false }
+    let secret = "pw-9f8e7d"
+
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { Clipboard.Sim } {
+        let st = test_launcher(ViewMode.Plugin, false)
+        st.visible = true
+        st.live.plugin.title = "Vault"
+        ClipboardHistory.set_recording(mut st.clipboard, true)
+
+        // hide: false pastes via the concealed path and keeps the panel open.
+        let (d1, h1) = plugin_apply_clip_paste(mut st, host, ctx, plugin.ReqId { raw: 1 }, plugin.Clip { text: secret.clone(), concealed: true }, false, 1_000_000)
+        assert d1 is .Some(.PasteDone { result: .Ok(()), .. }) && !h1 && st.visible
+        assert st.clipboard.items.len() == 0
+
+        // hide: true pastes via the concealed path and hides the panel.
+        let (d2, h2) = plugin_apply_clip_paste(mut st, host, ctx, plugin.ReqId { raw: 2 }, plugin.Clip { text: secret.clone(), concealed: true }, true, 2_000_000)
+        assert d2 is .Some(.PasteDone { result: .Ok(()), .. }) && !h2 && !st.visible
+        assert st.clipboard.items.len() == 0
+
+        let ws = ClipboardSimControl.writes()
+        assert ws.len() == 2
+        assert ws[0].tag == "paste_secret" && ws[0].secret && ws[0].value == secret
+        assert ws[1].tag == "paste_secret" && ws[1].secret && ws[1].value == secret
+
+        // Refused paste falls back to a concealed plain-text copy (dropping HTML), stays open, and returns Err.
+        assert Clipboard.write_rich(host, "old", "", "<i>old</i>")
+        ClipboardSimControl.set_reject_pastes(true)
+        st.visible = true
+        let html_sec = plugin.Clip { text: secret.clone(), html: "<b>$secret</b>", concealed: true }
+        let (d3, h3) = plugin_apply_clip_paste(mut st, host, ctx, plugin.ReqId { raw: 3 }, html_sec, true, 3_000_000)
+        assert d3 is .Some(.PasteDone { result: .Err(plugin.Error { kind: .Io, .. }), .. }) && !h3 && st.visible
+        let ws_fb = ClipboardSimControl.writes()
+        let fb = ws_fb[ws_fb.len() - 1]
+        assert fb.tag == "text" && fb.secret && fb.value == secret
+        assert ClipboardSimControl.read_rich(ClipRichFormat.Html) == ""
+        assert st.overlay.toast == "Vault: Couldn’t paste; copied secret"
+        assert !st.overlay.toast.contains(secret)
+
+        // Through a no-view plugin, a refused concealed paste suppresses queued toast and ClosePanel.
+        let vs = LauncherViewState.new()
+        let st_nv = test_launcher(ViewMode.Root, false)
+        st_nv.visible = true
+        let meta = pur_meta()
+        meta.no_view = true
+        meta.grants = grants.clone()
+        let wasm = pst_init_calls_wasm([
+            .ClipPaste { clip: plugin.Clip { text: secret.clone(), concealed: true }, hide: true },
+            .NotifyToast { message: "Pasted" },
+            .ShellClosePanel,
+        ])
+        app_plugin_spawn_bytes(mut st_nv, mut vs, host, meta, wasm.view_of(), 4_000_000)
+        assert st_nv.visible
+        assert st_nv.overlay.toast == "Demo: Couldn’t paste; copied secret"
+
+        // When paste-back is allowed, the same no-view plugin pastes concealed and closes the panel.
+        ClipboardSimControl.set_reject_pastes(false)
+        let st_ok = test_launcher(ViewMode.Root, false)
+        st_ok.visible = true
+        let meta_ok = pur_meta()
+        meta_ok.no_view = true
+        meta_ok.grants = grants.clone()
+        let before_ok = ClipboardSimControl.writes().len()
+        app_plugin_spawn_bytes(mut st_ok, mut vs, host, meta_ok, wasm.view_of(), 5_000_000)
+        let ws_ok = ClipboardSimControl.writes()
+        assert ws_ok.len() == before_ok + 1
+        assert ws_ok[before_ok].tag == "paste_secret" && ws_ok[before_ok].secret && ws_ok[before_ok].value == secret
+        assert !st_ok.visible
+
+        // When both paste and concealed write fail, nothing is written and failure is reported.
+        ClipboardSimControl.set_reject_writes(true)
+        let before_fail = ClipboardSimControl.writes().len()
+        st.visible = true
+        let (d4, h4) = plugin_apply_clip_paste(mut st, host, ctx, plugin.ReqId { raw: 4 }, plugin.Clip { text: secret.clone(), concealed: true }, true, 6_000_000)
+        assert d4 is .Some(.PasteDone { result: .Err(plugin.Error { kind: .Io, .. }), .. }) && !h4 && st.visible
+        assert ClipboardSimControl.writes().len() == before_fail
+        assert st.overlay.toast == "Vault: Couldn’t copy to clipboard"
+        assert st.overlay.feedback.phase is ToastPhase.Failure
+        ClipboardSimControl.set_reject_writes(false)
+
+        // Demo mode does not touch the clipboard and keeps the panel open.
+        let demo = test_launcher(ViewMode.Plugin, true)
+        demo.visible = true
+        demo.live.plugin.title = "Vault"
+        let before_demo = ClipboardSimControl.writes().len()
+        let (d5, h5) = plugin_apply_clip_paste(mut demo, host, ctx, plugin.ReqId { raw: 5 }, plugin.Clip { text: secret.clone(), concealed: true }, true, 7_000_000)
+        assert d5 is .Some(.PasteDone { result: .Ok(()), .. }) && !h5 && demo.visible
+        assert ClipboardSimControl.writes().len() == before_demo
+        assert demo.overlay.toast == "Vault: Pasted secret"
+    } }
+
+    // Without Accessibility permission, copy concealed, show the AX primer, stay open, and return Denied.
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { Clipboard.Sim, Input.Untrusted } {
+        let st = test_launcher(ViewMode.Plugin, false)
+        st.visible = true
+        let (d1, h1) = plugin_apply_clip_paste(mut st, host, ctx, plugin.ReqId { raw: 10 }, plugin.Clip { text: secret.clone(), concealed: true }, true, 1_000_000)
+        assert d1 is .Some(.PasteDone { result: .Err(plugin.Error { kind: .Denied, .. }), .. }) && !h1 && st.visible
+        assert st.overlay.card is PanelCard.AxPrimer { .. }
+        let ws = ClipboardSimControl.writes()
+        assert ws.len() == 1 && ws[0].tag == "text" && ws[0].secret && ws[0].value == secret
+
+        // If the concealed write itself is refused while untrusted, report Io without opening the primer.
+        ClipboardSimControl.set_reject_writes(true)
+        let st2 = test_launcher(ViewMode.Plugin, false)
+        st2.visible = true
+        st2.live.plugin.title = "Vault"
+        let (d2, h2) = plugin_apply_clip_paste(mut st2, host, ctx, plugin.ReqId { raw: 11 }, plugin.Clip { text: secret.clone(), concealed: true }, true, 2_000_000)
+        assert d2 is .Some(.PasteDone { result: .Err(plugin.Error { kind: .Io, .. }), .. }) && !h2 && st2.visible
+        assert st2.overlay.card is PanelCard.None
+        assert st2.overlay.toast == "Vault: Couldn’t copy to clipboard"
+        assert st2.overlay.feedback.phase is ToastPhase.Failure
+        assert ClipboardSimControl.writes().len() == 1
+    } }
+}
+
+test "plugin turn clipboard snapshots include HTML beside plain text only with ReadWrite (#2165)" {
+    provide { std.sys.Host, ClipboardSimStore, AppTest } { provide { Clipboard.Sim } {
+        let host = HostHandle { raw: 0 }
+        let st = test_launcher(ViewMode.Plugin, false)
+        let rw = plugin.Grants { clipboard: .ReadWrite }
+        st.live.plugin.grants = rw.clone()
+
+        let html = "<em>hello</em>"
+        assert host_write_clipboard_rich(host, "hello", "", html)
+        let view_turn = plugin_make_turn(st, host, 1_000_000)
+        let root_turn = plugin_root_make_turn(st, host, rw, 1_000_000)
+        assert view_turn.clipboard_text == "hello" && view_turn.clipboard_html == html
+        assert root_turn.clipboard_text == "hello" && root_turn.clipboard_html == html
+
+        // Write-only and empty grants never receive text or HTML.
+        for g in [plugin.Grants { clipboard: .Write }, plugin.Grants { clipboard: .None }] {
+            st.live.plugin.grants = g.clone()
+            let vt = plugin_make_turn(st, host, 2_000_000)
+            let rt = plugin_root_make_turn(st, host, g, 2_000_000)
+            assert vt.clipboard_text == "" && vt.clipboard_html == ""
+            assert rt.clipboard_text == "" && rt.clipboard_html == ""
+        }
+
+        // Demo mode never reads the live host clipboard's HTML; it reads the newest non-image demo clip.
+        let demo = test_launcher(ViewMode.Plugin, true)
+        demo.live.plugin.grants = rw.clone()
+        demo.clipboard.items.clear()
+        let demo_empty = plugin_make_turn(demo, host, 3_000_000)
+        assert demo_empty.clipboard_text == "" && demo_empty.clipboard_html == ""
+        demo.clipboard.items.push(ClipEntry { id: ClipId { raw: 1 }, text: "sample", preview: "sample", copied_at_s: 1, char_count: 6, line_count: 1, html: "<b>sample</b>" })
+        let demo_rich = plugin_root_make_turn(demo, host, rw, 3_000_000)
+        assert demo_rich.clipboard_text == "sample" && demo_rich.clipboard_html == "<b>sample</b>"
+
+        // Plain-text-only clips leave clipboard_html empty.
+        st.live.plugin.grants = rw.clone()
+        assert host_write_clipboard(host, "plain")
+        let plain_view = plugin_make_turn(st, host, 4_000_000)
+        let plain_root = plugin_root_make_turn(st, host, rw, 4_000_000)
+        assert plain_view.clipboard_text == "plain" && plain_view.clipboard_html == ""
+        assert plain_root.clipboard_text == "plain" && plain_root.clipboard_html == ""
+    } }
+}

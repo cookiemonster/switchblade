@@ -199,7 +199,7 @@ static void test_step_guards(void) {
     SbWinOverrideState st = { 0 };
     assert(sb_win_override_map_bind(&map, 100u, 'V', win));
 
-    // Injected events, recorder-active, headless, and hyper_held never fire overrides.
+    // Injected events, recorder-active, headless, and non-Hyperkey chords under hyper_held do not fire.
     assert_ov_pass(sb_win_override_step(&st, &map, (SbWinOverrideEvent){ .vk = 'V', .mods = win, .down = true, .injected = true }));
     assert_ov_pass(sb_win_override_step(&st, &map, (SbWinOverrideEvent){ .vk = UI_WIN_MASK_VK, .mods = win, .down = true, .injected = true }));
     assert_ov_pass(sb_win_override_step(&st, &map, (SbWinOverrideEvent){ .vk = 'V', .mods = win, .down = true, .recorder_active = true }));
@@ -228,12 +228,89 @@ static void test_step_guards(void) {
     assert(!sb_win_override_has_pending(&st));
 }
 
+static void test_hyperkey_overrides(void) {
+    const uint32_t ctrl = SB_WIN_MOD_CMD;
+    const uint32_t shift = SB_WIN_MOD_SHIFT;
+    const uint32_t alt = SB_WIN_MOD_ALT;
+    const uint32_t win = SB_WIN_MOD_CTRL;
+    const uint32_t hyper = ctrl | alt | win;
+    const uint32_t hyper_s = hyper | shift;
+
+    assert(sb_win_hyper_mods(false) == hyper);
+    assert(sb_win_hyper_mods(true) == hyper_s);
+
+    SbWinOverrideMap map = { 0 };
+    SbWinOverrideState st = { 0 };
+    assert(sb_win_override_map_bind(&map, 200u, 'K', hyper));
+    assert(sb_win_override_map_bind(&map, 201u, 'K', hyper_s));
+    assert(sb_win_override_map_bind(&map, 202u, 'J', hyper));
+    assert(sb_win_override_map_bind(&map, 203u, SB_WIN_VK_CAPITAL, hyper));
+
+    // #1864: Hyperkey+K before deferred modifier injection (OS mods == 0) fires and swallows
+    // without sending a spurious 0xE8 mask key (neither Win nor Alt is down in the OS).
+    SbWinOverrideAction a = sb_win_override_step(&st, &map, (SbWinOverrideEvent){
+        .vk = 'K', .mods = 0u, .down = true, .hyper_held = true, .hyper_shift = false,
+    });
+    assert(a.swallow && !a.send_mask && a.fire_id == 200u);
+    SbWinOverrideAction rep = sb_win_override_step(&st, &map, (SbWinOverrideEvent){
+        .vk = 'K', .mods = 0u, .down = true, .hyper_held = true, .hyper_shift = false,
+    });
+    assert(rep.swallow && !rep.send_mask && rep.fire_id == 0u);
+    // Key-up stays swallowed even after Hyperkey lifts first.
+    SbWinOverrideAction up = sb_win_override_step(&st, &map, (SbWinOverrideEvent){
+        .vk = 'K', .mods = 0u, .down = false, .hyper_held = false,
+    });
+    assert(up.swallow && !up.send_mask && up.fire_id == 0u);
+    assert(!sb_win_override_has_pending(&st));
+
+    // Hyperkey+K when Ctrl+Alt+Win were already injected into the OS also fires and masks.
+    a = sb_win_override_step(&st, &map, (SbWinOverrideEvent){
+        .vk = 'K', .mods = hyper, .down = true, .hyper_held = true, .hyper_shift = false,
+    });
+    assert(a.swallow && a.send_mask && a.fire_id == 200u);
+    assert(sb_win_override_step(&st, &map, (SbWinOverrideEvent){ .vk = 'K', .down = false }).swallow);
+
+    // Same chord held by hand still fires and masks.
+    a = sb_win_override_step(&st, &map, (SbWinOverrideEvent){
+        .vk = 'K', .mods = hyper, .down = true, .hyper_held = false,
+    });
+    assert(a.swallow && a.send_mask && a.fire_id == 200u);
+    assert(sb_win_override_step(&st, &map, (SbWinOverrideEvent){ .vk = 'K', .down = false }).swallow);
+
+    // Include Shift on matches Ctrl+Alt+Win+Shift+K and does not match Ctrl+Alt+Win+J.
+    a = sb_win_override_step(&st, &map, (SbWinOverrideEvent){
+        .vk = 'K', .mods = 0u, .down = true, .hyper_held = true, .hyper_shift = true,
+    });
+    assert(a.swallow && !a.send_mask && a.fire_id == 201u);
+    assert(sb_win_override_step(&st, &map, (SbWinOverrideEvent){ .vk = 'K', .down = false }).swallow);
+    assert_ov_pass(sb_win_override_step(&st, &map, (SbWinOverrideEvent){
+        .vk = 'J', .mods = 0u, .down = true, .hyper_held = true, .hyper_shift = true,
+    }));
+
+    // Include Shift off with physical Shift held matches Ctrl+Alt+Win+Shift+K.
+    a = sb_win_override_step(&st, &map, (SbWinOverrideEvent){
+        .vk = 'K', .mods = shift, .down = true, .hyper_held = true, .hyper_shift = false,
+    });
+    assert(a.swallow && !a.send_mask && a.fire_id == 201u);
+    assert(sb_win_override_step(&st, &map, (SbWinOverrideEvent){ .vk = 'K', .down = false }).swallow);
+
+    // The Hyperkey itself and recorder-active events always pass through.
+    assert_ov_pass(sb_win_override_step(&st, &map, (SbWinOverrideEvent){
+        .vk = SB_WIN_VK_CAPITAL, .mods = 0u, .down = true, .hyper_held = true, .is_hyper_key = true,
+    }));
+    assert_ov_pass(sb_win_override_step(&st, &map, (SbWinOverrideEvent){
+        .vk = 'K', .mods = 0u, .down = true, .hyper_held = true, .recorder_active = true,
+    }));
+    assert(!sb_win_override_has_pending(&st));
+}
+
 int main(void) {
     test_hook_wanted_and_flag();
     test_hard_blocked_chords();
     test_map_add_replace_remove_full_clear();
     test_step_match_repeat_keyup_and_mask();
     test_step_guards();
+    test_hyperkey_overrides();
     printf("keys_win_override_test: ok\n");
     return 0;
 }

@@ -104,7 +104,7 @@ uint64_t switchblade_mac_reset_panel_position(uint64_t host) {
     void (^apply)(void) = ^{
         SwitchbladeDesktop *cur = desktop_for(host);
         if (!cur) return;
-        panel_placement_reset(&cur->automatic_frame);
+        desktop_reset_panel_placement(cur);
         if (cur->headless) return;
         sb_drag_snap_cancel();
         @autoreleasepool {

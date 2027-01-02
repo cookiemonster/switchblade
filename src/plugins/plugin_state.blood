@@ -58,6 +58,8 @@ pub struct PluginState {
     pub next_timer_ms: Option<u64> = .None
     pub no_view: bool = false
     pub suspended: bool = false
+    /// Monotonic log sequence already flushed to disk for the active instance.
+    pub logs_flushed: u64 = 0
     /// `(action_id, item_id)` entries indexed by `RowActionKind.PluginAction { index }`.
     pub menu_actions: Vec<(str, str)> = []
     pub last_arg: str = ""
@@ -212,6 +214,11 @@ priv fn plugin_explicit_selected(ps: PluginState) -> str {
         .Grid(gv) => gv.selected.clone() ?? ""
         _ => ""
     }
+}
+
+/// True when a plugin-filtered list or grid explicitly requested the currently selected row.
+priv fn plugin_keeps_query_selection(ps: PluginState, selected: u64) -> bool {
+    !plugin_uses_host_filter(ps) && plugin_find_item_index(ps, plugin_explicit_selected(ps)) == .Some(selected)
 }
 
 /// ID of the currently selected list or grid item, or `""` when none.

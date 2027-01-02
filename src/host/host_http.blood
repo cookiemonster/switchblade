@@ -333,14 +333,12 @@ priv fn oc_spawn_detached(cmd: std.sys.Command) -> bool needs { std.sys.Process 
     }
 }
 
-priv fn oc_start_installed(install: OcInstallKind) -> bool needs { Apps, std.sys.Fs, std.sys.Process } {
+priv fn oc_start_installed(install: OcInstallKind, env: OcEnv) -> bool needs { Apps, std.sys.Fs, std.sys.Process } {
     match install {
         OcInstallKind.App { path } => host_open_app_url_ok(path)
-        OcInstallKind.Binary { path } => {
-            let cmd = std.sys.command(path)
-            std.sys.arg(mut cmd, "serve")
-            std.sys.arg(mut cmd, "--service")
-            oc_spawn_detached(cmd)
+        OcInstallKind.Binary { path } => match oc_start_command(path, env.system_root, std.os.windows()) {
+            .Some(cmd) => oc_spawn_detached(cmd)
+            .None => false
         }
         OcInstallKind.None => false
     }
@@ -441,7 +439,7 @@ priv fn app_oc_flush(mut st: LauncherState, host: HostHandle, now_ns: u64) needs
         if st.is_live() {
             let env = app_oc_env_for(st)
             let inst = oc_detect_install(env)
-            if oc_start_installed(inst) {
+            if oc_start_installed(inst, env) {
                 st.live.http.oc_reprobe_at_ns = now_ns + 1_200_000_000
             } else {
                 app_set_toast(mut st, "Couldn't start OpenCode", now_ns)

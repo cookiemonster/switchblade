@@ -1125,6 +1125,37 @@ static void test_tall_png_copies_back_without_oversized_dib(void) {
     }
 }
 
+static void test_write_rich_wraps_bare_cf_html(void) {
+    // Bare plugin HTML gets a valid CF_HTML header with exact fragment offsets (#1776).
+    reset_all();
+    const char *frag = "<b>bold</b>";
+    CHECK(switchblade_mac_write_clipboard_rich(
+        42u, (const uint8_t *)"bold", 4u, NULL, 0u,
+        (const uint8_t *)frag, (uint64_t)strlen(frag)) == 1u);
+    g_seen_seq = g_fake_seq;
+    uint8_t buf[512] = { 0 };
+    uint64_t got = switchblade_mac_clipboard_read_rich(42u, 1u, buf, sizeof(buf));
+    size_t want_len = sb_win_clip_cf_html_size(strlen(frag));
+    CHECK(got == (uint64_t)want_len);
+    CHECK(sb_win_clip_has_cf_html_header(buf, (size_t)got));
+    CHECK(memcmp(buf + SB_WIN_CF_HTML_HEADER_LEN + SB_WIN_CF_HTML_PREFIX_LEN,
+                 frag, strlen(frag)) == 0);
+
+    // Already-wrapped CF_HTML captured from another Windows app is preserved verbatim.
+    reset_all();
+    const char *native =
+        "Version:1.0\r\nStartHTML:0000000055\r\nEndHTML:0000000075\r\n"
+        "<html><b>hi</b></html>";
+    size_t nlen = strlen(native);
+    CHECK(switchblade_mac_write_clipboard_rich(
+        42u, (const uint8_t *)"hi", 2u, NULL, 0u,
+        (const uint8_t *)native, (uint64_t)nlen) == 1u);
+    g_seen_seq = g_fake_seq;
+    memset(buf, 0, sizeof(buf));
+    got = switchblade_mac_clipboard_read_rich(42u, 1u, buf, sizeof(buf));
+    CHECK(got == (uint64_t)nlen && memcmp(buf, native, nlen) == 0);
+}
+
 static void test_paste_back_skips_closed_recorded_target(void) {
     reset_all();
     g_fake_has_prev_window = 1;
@@ -1140,6 +1171,7 @@ int main(void) {
     test_secret_markers_and_owner_hwnd();
     test_read_clipboard_for_paste_markers();
     test_write_normalizes_lf_to_crlf();
+    test_write_rich_wraps_bare_cf_html();
     test_image_poll_busy_toctou_and_private_write();
     test_recopy_after_delete_and_other_kind();
     test_image_size_cap_matches_write_limit();

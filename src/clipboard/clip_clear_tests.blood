@@ -239,3 +239,53 @@ test "Clear Unpinned handles zero unpinned clips, singular count, and footer hin
         assert footer_hint_key(ViewMode.Clipboard, "Clear") == (KEY_RETURN, 0)
     }
 }
+
+test "Clear Unpinned re-arms when a full history replaces a clip or pins swap at the same count (#1825)" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = test_launcher(ViewMode.Clipboard, true)
+        st.visible = true
+        st.platform = Platform.MacOS
+        st.clipboard.max_items = ClipMaxItems.FiveHundred
+        ClipboardHistory.set_recording(mut st.clipboard, true)
+
+        assert ClipboardHistory.record(mut st.clipboard, "pinned anchor", 1)
+        let pin_id = st.clipboard.items[0].id
+        assert ClipboardHistory.toggle_pin(mut st.clipboard, pin_id)
+        for i: u64 in 0..500 {
+            assert ClipboardHistory.record(mut st.clipboard, "entry-$i", 10 + i.to_i64())
+        }
+        assert ClipboardHistory.unpinned_count(st.clipboard) == 500
+        app_refresh_clip_keep_at(mut st, .None, 600)
+
+        // Arm at capacity, then copy one more clip so the oldest unpinned clip is evicted (still 500).
+        app_handle_key(mut st, mut vs, host, 'x', MOD_CTRL | MOD_SHIFT, 1_000_000_000)
+        assert st.overlay.confirm_clear_clips == .Some(500)
+        let fp_before = st.overlay.confirm_clear_clips_fp
+        assert ClipboardHistory.record(mut st.clipboard, "fresh-after-arm", 601)
+        assert ClipboardHistory.unpinned_count(st.clipboard) == 500
+        assert ClipboardHistory.unpinned_fingerprint(st.clipboard) != fp_before
+
+        // Pressing Return must re-arm rather than deleting the newly copied clip.
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 1_500_000_000)
+        assert st.overlay.confirm_clear_clips == .Some(500)
+        assert st.overlay.toast == "Clear 500 unpinned clips? Pinned clips stay."
+        assert ClipboardHistory.unpinned_count(st.clipboard) == 500
+        assert st.clipboard.items[0].text == "fresh-after-arm"
+
+        // Swapping which clip is pinned keeps count and next_id identical, and must also re-arm.
+        let fresh_id = st.clipboard.items[0].id
+        assert ClipboardHistory.toggle_pin(mut st.clipboard, fresh_id)
+        assert ClipboardHistory.toggle_pin(mut st.clipboard, pin_id)
+        assert ClipboardHistory.unpinned_count(st.clipboard) == 500
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 2_000_000_000)
+        assert st.overlay.confirm_clear_clips == .Some(500)
+        assert ClipboardHistory.unpinned_count(st.clipboard) == 500
+
+        // With no further changes, a fresh Return clears all 500 unpinned clips and keeps the pinned one.
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 2_500_000_000)
+        assert st.overlay.confirm_clear_clips is .None
+        assert st.clipboard.items.len() == 1 && st.clipboard.items[0].id == fresh_id
+    }
+}

@@ -186,6 +186,61 @@ priv fn typed_url_valid_dns_host(host_low: str, require_dot: bool) -> Option<u64
     .Some(last_dot)
 }
 
+/// Validate a lowercased, NFC-normalized hostname from an explicit `http://` or `https://` URL.
+/// Allows Unicode alphanumeric IDN scalars and `_` in labels alongside ASCII letters, digits, and
+/// interior `-`, while rejecting empty/oversized labels, leading/trailing `-`, all-underscore
+/// labels, numeric-only TLDs, whitespace, controls, and punctuation/format scalars.
+@budget(max_heap_allocs: 0)
+priv fn typed_url_valid_explicit_host(host_low: str) -> bool {
+    if host_low.len() == 0 { return false }
+    let total_chars: u64 = 0
+    let dots: u64 = 0
+    let label_chars: u64 = 0
+    let label_has_alnum = false
+    let label_has_alpha = false
+    let has_alpha = false
+    let prev_hyphen = false
+    for c in host_low.chars() {
+        let u: u32 = c
+        total_chars += 1
+        if total_chars > 253 { return false }
+        if u == '.' {
+            if label_chars == 0 || label_chars > 63 || prev_hyphen || !label_has_alnum { return false }
+            dots += 1
+            label_chars = 0
+            label_has_alnum = false
+            label_has_alpha = false
+            prev_hyphen = false
+        } else if u < 0x80 {
+            let b = u.to_u8()
+            let is_a = std.text.is_ascii_lower(b)
+            let is_d = std.text.is_ascii_digit(b)
+            if !is_a && !is_d && b != '-' && b != '_' { return false }
+            if label_chars == 0 && b == '-' { return false }
+            if is_a {
+                has_alpha = true
+                label_has_alpha = true
+                label_has_alnum = true
+            } else if is_d {
+                label_has_alnum = true
+            }
+            prev_hyphen = b == '-'
+            label_chars += 1
+        } else {
+            if std.text.is_term_hazard(u) || !std.text.is_alphanumeric(c) { return false }
+            if std.text.is_alphabetic(c) {
+                has_alpha = true
+                label_has_alpha = true
+            }
+            label_has_alnum = true
+            prev_hyphen = false
+            label_chars += 1
+        }
+    }
+    if label_chars == 0 || label_chars > 63 || prev_hyphen || !label_has_alnum || !has_alpha { return false }
+    dots == 0 || label_has_alpha
+}
+
 /// Safe TLD allowlist for bare-domain detection. Common file extensions (`.md`, `.py`, `.js`,
 /// `.ts`, `.go`, `.rb`, `.zip`, `.json`, `.toml`, `.yaml`, `.txt`, `.pdf`, `.blood`, etc.) are
 /// excluded; `.sh` and `.rs` require an explicit port or `/path` (e.g. `bun.sh/docs`, `docs.rs/x`).
@@ -249,6 +304,13 @@ priv fn typed_url_finish(move p: TypedUrlParts) -> Option<TypedUrl> {
 
 /// Parse a trimmed Root search query into a normalized `http://` or `https://` URL, or `.None`.
 priv fn typed_url_parse(query: str) -> Option<TypedUrl> {
+    // Every accepted URL (scheme, bare domain, IPv4, [::1], or localhost with port/path) has '.', ':', or '/'.
+    let qb: [u8] = query
+    let has_delim = for i: u64 in 0..qb.len {
+        let b = qb[i]
+        if b == '.' || b == ':' || b == '/' { break true }
+    } else { false }
+    if !has_delim { return .None }
     let s = std.text.trim(query)
     if s.len() == 0 || s.len() >= OPEN_URL_MAX_BYTES || typed_url_has_bad_char(s) { return .None }
 
@@ -259,13 +321,14 @@ priv fn typed_url_parse(query: str) -> Option<TypedUrl> {
         let rest = s[scheme.len()..s.len()]
         let auth_end = std.text.skip_bytes(rest, 0, |b: u8| -> bool { b != '/' && b != '?' && b != '#' })
         let (host, port) = typed_url_split_authority(rest[0..auth_end].clone()) ?? return .None
-        let host_low = std.text.lower(host)
+        let lowered = std.text.lower(host)
+        let host_low = if nfc_needs_work(lowered) { unicode_nfc(lowered) } else { lowered }
         let host_ok = if host_low.byte(0) == '[' || host_low == "localhost" {
             true
         } else if typed_url_is_digits_and_dots(host_low) {
             typed_url_valid_ipv4(host_low)
         } else {
-            typed_url_valid_dns_host(host_low, false) is .Some
+            typed_url_valid_explicit_host(host_low)
         }
         if !host_ok { return .None }
         return typed_url_finish(TypedUrlParts { scheme, host_low, port, tail: rest[auth_end..rest.len()].clone(), explicit_scheme: true })

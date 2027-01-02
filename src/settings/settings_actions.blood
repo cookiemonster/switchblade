@@ -20,7 +20,7 @@ priv fn app_settings_set_accent(mut st: LauncherState, host: HostHandle, acc: Ac
 
 priv fn app_settings_set_app_icon(mut st: LauncherState, host: HostHandle, raw_slug: str, now_ns: u64) needs { AppServices } {
     let slug = normalize_app_icon(raw_slug)
-    let msg = "App Icon · ${app_icon_toast_label(slug, st.overrides.app_icon_blood)}"
+    let msg = "${app_icon_picker_title(st.platform)} · ${app_icon_toast_label(slug, st.overrides.app_icon_blood)}"
     if slug != st.overrides.app_icon {
         st.overrides.app_icon = slug.clone()
         let _ = host_apply_app_icon(slug, st.overrides.app_icon_blood)
@@ -37,7 +37,7 @@ priv fn app_toggle_app_icon_blood(mut st: LauncherState, host: HostHandle, now_n
     st.overrides.app_icon_blood = !st.overrides.app_icon_blood
     let _ = host_apply_app_icon(st.overrides.app_icon, st.overrides.app_icon_blood)
     host_haptic(host, HapticKind.Alignment)
-    app_save_overrides_toast(mut st, "App Icon · ${app_icon_toast_label(st.overrides.app_icon, st.overrides.app_icon_blood)}", now_ns)
+    app_save_overrides_toast(mut st, "${app_icon_picker_title(st.platform)} · ${app_icon_toast_label(st.overrides.app_icon, st.overrides.app_icon_blood)}", now_ns)
     st.dirty = true
 }
 
@@ -207,6 +207,7 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.GlassKnobs => if st.platform.is_windows() { app_settings_step_backdrop(mut st, host, true, now_ns) } else { st.panel.knobs_open = host_toggle_knobs(host, 2); st.dirty = true }
         SettingRow.SummonHotkey => app_open_summon_recorder(mut st, host)
         SettingRow.CmdTabSwitcher => app_toggle_cmd_tab_switcher(mut st, host, now_ns)
+        SettingRow.CmdGraveSwitcher => app_toggle_cmd_grave_switcher(mut st, host, now_ns)
         SettingRow.Hyperkey => app_open_hyperkey_page(mut st)
         SettingRow.HotkeyToggleVisibility => app_toggle_hotkey_visibility(mut st, host, now_ns)
         SettingRow.Applications => app_open_apps_page(mut st)

@@ -52,7 +52,7 @@ static void ag_build(AgFrame *f, uint32_t k, float tile) {
 }
 
 static void ag_render(Gui2LinuxGpu *g, const AgFrame *f, uint8_t *out) {
-    CHECK(gui2_linux_gpu_render(g, NULL, 0, f->icons, f->icon_n, f->runs, f->run_n, (const uint8_t *)f->text,
+    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, f->icons, f->icon_n, f->runs, f->run_n, (const uint8_t *)f->text,
                                 f->len, NULL, 0, NULL, 0, NULL, 0, false) > 0u);
     if (out) CHECK(gui2_linux_gpu_read_pixels(g, out, AG_BYTES) == AG_BYTES);
 }

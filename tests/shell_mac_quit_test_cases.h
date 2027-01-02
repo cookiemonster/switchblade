@@ -258,6 +258,96 @@ static void test_quit_lifecycle(void) {
     assert(spy.orderFrontCount == 0 && spy.makeKeyCount == 0 && !spy.isVisible);
     assert(drain_quit_events(h) == 1u);
 
+    // 5c. Bare Cmd+Q reaches the host as a Key (7) event instead of being swallowed by the
+    //     main-menu Quit item (#1833), while clicking Quit (cmdQuit:) still delivers Quit (10).
+    reset_quit_test_state();
+    NSMenu *prev_menu = NSApp.mainMenu;
+    build_native_menus(del, @"Switchblade");
+    NSPanel *key_panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 120, 60)
+                                                    styleMask:NSWindowStyleMaskBorderless
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+    key_panel.releasedWhenClosed = NO;
+    s->window = key_panel;
+    // Pick the hardware key that yields 'q' with Command on the active layout (e.g. Dvorak).
+    unsigned short q_kc = kVK_ANSI_Q;
+    for (unsigned short cand = 0; cand < 128; cand++) {
+        NSEvent *probe = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                                     modifierFlags:NSEventModifierFlagCommand timestamp:0
+                                      windowNumber:key_panel.windowNumber context:nil
+                                        characters:@"q" charactersIgnoringModifiers:@"q"
+                                         isARepeat:NO keyCode:cand];
+        NSString *mapped = [probe charactersByApplyingModifiers:NSEventModifierFlagCommand];
+        if ([mapped.lowercaseString isEqualToString:@"q"]) { q_kc = cand; break; }
+    }
+    NSEvent *cmd_q = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:NSZeroPoint
+                                 modifierFlags:NSEventModifierFlagCommand
+                                     timestamp:0
+                                  windowNumber:key_panel.windowNumber
+                                       context:nil
+                                    characters:@"q"
+                   charactersIgnoringModifiers:@"q"
+                                     isARepeat:NO
+                                       keyCode:q_kc];
+    [NSApp postEvent:cmd_q atStart:YES];
+    bool saw_q_key = false;
+    bool saw_q_quit = false;
+    HostEvent qev[16];
+    for (int pass = 0; pass < 4; pass++) {
+        uint64_t qn = blood_ui_poll(h, 0, qev, 16);
+        for (uint64_t i = 0; i < qn; i++) {
+            if (qev[i].kind == 7u && qev[i].a == 'q' && (qev[i].mods & UI_MOD_CMD) != 0u) saw_q_key = true;
+            if (qev[i].kind == 10u) saw_q_quit = true;
+        }
+    }
+    assert(saw_q_key && !saw_q_quit);
+    assert(!atomic_load_explicit(&g_quit_requested, memory_order_acquire));
+
+    // 5d. While shortcut capture is active, Control+Command+F reaches the host as a Key (7) event
+    //     instead of being swallowed by the View > Enter Full Screen menu item (#1903).
+    unsigned short f_kc = kVK_ANSI_F;
+    for (unsigned short cand = 0; cand < 128; cand++) {
+        NSEvent *probe = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                                     modifierFlags:NSEventModifierFlagCommand timestamp:0
+                                      windowNumber:key_panel.windowNumber context:nil
+                                        characters:@"f" charactersIgnoringModifiers:@"f"
+                                         isARepeat:NO keyCode:cand];
+        NSString *mapped = [probe charactersByApplyingModifiers:NSEventModifierFlagCommand];
+        if ([mapped.lowercaseString isEqualToString:@"f"]) { f_kc = cand; break; }
+    }
+    assert(blood_mac_set_shortcut_capture(h, 1) == 1u);
+    NSArray<NSString *> *f_chars = @[ @"f", @"\x06" ];
+    for (NSString *ch in f_chars) {
+        NSEvent *ctrl_cmd_f = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                               location:NSZeroPoint
+                                          modifierFlags:(NSEventModifierFlagCommand | NSEventModifierFlagControl)
+                                              timestamp:0
+                                           windowNumber:key_panel.windowNumber
+                                                context:nil
+                                             characters:ch
+                            charactersIgnoringModifiers:@"f"
+                                              isARepeat:NO
+                                                keyCode:f_kc];
+        [NSApp postEvent:ctrl_cmd_f atStart:YES];
+        bool saw_f_key = false;
+        HostEvent fev[16];
+        for (int pass = 0; pass < 4; pass++) {
+            uint64_t fn = blood_ui_poll(h, 0, fev, 16);
+            for (uint64_t i = 0; i < fn; i++) {
+                uint32_t want = UI_MOD_CMD | UI_MOD_CTRL;
+                if (fev[i].kind == 7u && fev[i].a == 'f' && (fev[i].mods & want) == want) {
+                    saw_f_key = true;
+                }
+            }
+        }
+        assert(saw_f_key);
+    }
+    assert(blood_mac_set_shortcut_capture(h, 0) == 1u);
+
+    [NSApp setMainMenu:prev_menu];
+    [key_panel close];
+
     // 6. cmdQuit: delivers Quit (10) and blood_ui_close tears down cleanly.
     reset_quit_test_state();
     s->window = nil;
@@ -271,4 +361,89 @@ static void test_quit_lifecycle(void) {
     reset_quit_test_state();
     test_quit_ae_subprocess_waits_for_shutdown();
     reset_quit_test_state();
+
+    // 8. Uploaded sRGB RGBA8 images convert to the Display P3 target without oversaturating,
+    //    matching app quad fills converted with the same D65 matrix (#1890).
+    {
+        static const uint8_t swatches[4][3] = {
+            { 128, 128, 128 },
+            { 200,  60,  40 },
+            {  40, 160,  60 },
+            { 222, 184, 150 },
+        };
+        uint64_t ch = blood_ui_open(128, 64, (const uint8_t *)"cs", 2,
+                                    UI_WINDOW_HEADLESS_DAEMON | UI_WINDOW_SCALE_1X);
+        assert(ch != 0);
+        ImageInst imgs[4];
+        QuadInst quads[4];
+        memset(imgs, 0, sizeof(imgs));
+        memset(quads, 0, sizeof(quads));
+        for (uint32_t i = 0; i < 4; i++) {
+            uint8_t px[4 * 4 * 4];
+            for (size_t k = 0; k < 16; k++) {
+                px[k * 4 + 0] = swatches[i][0];
+                px[k * 4 + 1] = swatches[i][1];
+                px[k * 4 + 2] = swatches[i][2];
+                px[k * 4 + 3] = 255;
+            }
+            uint64_t slot = blood_ui_image(ch, 0, px, sizeof(px), 4, 4);
+            assert(slot != 0);
+            imgs[i].rect = (blood_f32x4){ (float)(i * 32), 0.0f, 32.0f, 32.0f };
+            imgs[i].uv = (blood_f32x4){ 0.0f, 0.0f, 1.0f, 1.0f };
+            imgs[i].tint = (blood_f16x4){ 1.0f, 1.0f, 1.0f, 1.0f };
+            imgs[i].image = (uint32_t)slot;
+
+            float lin[3];
+            for (int c = 0; c < 3; c++) {
+                float v = (float)swatches[i][c] / 255.0f;
+                lin[c] = (v <= 0.04045f) ? (v / 12.92f) : powf((v + 0.055f) / 1.055f, 2.4f);
+            }
+            float pr = 0.8224620f * lin[0] + 0.1775380f * lin[1];
+            float pg = 0.0331942f * lin[0] + 0.9668058f * lin[1];
+            float pb = 0.0170826f * lin[0] + 0.0723974f * lin[1] + 0.9105199f * lin[2];
+            quads[i].rect = (blood_f32x4){ (float)(i * 32), 32.0f, 32.0f, 32.0f };
+            quads[i].fill = (blood_f16x4){ (_Float16)pr, (_Float16)pg, (_Float16)pb, 1.0f };
+        }
+        (void)blood_ui_present_frame(ch, quads, 4, NULL, 0, NULL, 0, NULL, 0, NULL, 0,
+                                     NULL, 0, imgs, 4, NULL, 0, 2u, 0);
+        char dir_tmpl[] = "/private/tmp/sb_img_cs.XXXXXX";
+        char *dir = mkdtemp(dir_tmpl);
+        assert(dir != NULL);
+        char png_path[256];
+        snprintf(png_path, sizeof(png_path), "%s/frame.png", dir);
+        assert(blood_ui_screenshot(ch, (const uint8_t *)png_path, strlen(png_path)) == 1u);
+        blood_ui_close(ch);
+
+        CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)png_path, (CFIndex)strlen(png_path), false);
+        CGImageSourceRef src = url ? CGImageSourceCreateWithURL(url, NULL) : NULL;
+        CGImageRef img = src ? CGImageSourceCreateImageAtIndex(src, 0, NULL) : NULL;
+        assert(img != NULL && CGImageGetWidth(img) == 128 && CGImageGetHeight(img) == 64);
+        uint8_t *out = calloc(128 * 64, 4);
+        assert(out != NULL);
+        CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx = CGBitmapContextCreate(out, 128, 64, 8, 128 * 4, srgb,
+                                                 (CGBitmapInfo)(kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast));
+        assert(ctx != NULL);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, 128, 64), img);
+        CGContextRelease(ctx);
+        CGColorSpaceRelease(srgb);
+        CGImageRelease(img);
+        CFRelease(src);
+        CFRelease(url);
+        unlink(png_path);
+        rmdir(dir);
+
+        for (uint32_t i = 0; i < 4; i++) {
+            size_t cx = i * 32u + 16u;
+            const uint8_t *ip = out + (16u * 128u + cx) * 4u;
+            const uint8_t *qp = out + (48u * 128u + cx) * 4u;
+            for (int c = 0; c < 3; c++) {
+                int di = (int)ip[c] - (int)swatches[i][c];
+                int dq = (int)qp[c] - (int)swatches[i][c];
+                assert(di >= -2 && di <= 2);
+                assert(dq >= -2 && dq <= 2);
+            }
+        }
+        free(out);
+    }
 }

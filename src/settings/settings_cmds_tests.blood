@@ -509,3 +509,66 @@ test "Hiding a setting or OS pane skips disk writes in demo mode and saves in li
         }
     }
 }
+
+priv fn cmds_footer_rect(vs: LauncherViewState, label: str) -> ui.Rect {
+    for h in vs.footer_hits {
+        if h.label == label { return h.rect }
+    }
+    ui.Rect.zero()
+}
+
+test "Clicking Restore All and sibling footer hints on Settings > Commands runs each labeled action (#1731)" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let ov = OverrideStore.new()
+        assert OverrideStore.hide(mut ov, "cmd:confetti")
+        assert OverrideStore.hide(mut ov, "pane:storage")
+        let st = cmds_state(Platform.MacOS, ov)
+        app_cmds_page_show(mut st, "", 0, "")
+        let (_, items, _, _) = cmds_page(st)
+        let vis_i = for i: u64 in 0..items.len() {
+            if !items[i].hidden && !items[i].locked && items[i].can_alias { break i }
+        } else { 999 }
+        assert vis_i < items.len()
+        let vis_key = items[vis_i].key.clone()
+        app_cmds_page_show(mut st, "", vis_i, "")
+        assert settings_hidden_cmds(st) == 2
+
+        let _ = tabs_snapshot(mut vs, st)
+        let restore_r = cmds_footer_rect(vs, "Restore All")
+        assert restore_r.w > 0.0 && restore_r.h > 0.0
+        tabs_click(mut st, mut vs, host, restore_r, 100)
+        assert settings_hidden_cmds(st) == 0
+        assert !OverrideStore.is_hidden(st.overrides, vis_key)
+        assert st.overlay.toast == "Restored 2 hidden items"
+
+        // Sibling footer hints on the same page still match their labels.
+        let _ = tabs_snapshot(mut vs, st)
+        assert cmds_footer_rect(vs, "Restore All").w == 0.0
+        let hide_r = cmds_footer_rect(vs, "Hide")
+        assert hide_r.w > 0.0
+        tabs_click(mut st, mut vs, host, hide_r, 110)
+        assert OverrideStore.is_hidden(st.overrides, vis_key)
+
+        let _ = tabs_snapshot(mut vs, st)
+        let show_r = cmds_footer_rect(vs, "Show")
+        assert show_r.w > 0.0
+        tabs_click(mut st, mut vs, host, show_r, 120)
+        assert !OverrideStore.is_hidden(st.overrides, vis_key)
+
+        let _ = tabs_snapshot(mut vs, st)
+        let alias_r = cmds_footer_rect(vs, "Alias")
+        assert alias_r.w > 0.0
+        tabs_click(mut st, mut vs, host, alias_r, 130)
+        assert alias_editor_open(st)
+        app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 140)
+        assert !alias_editor_open(st)
+
+        let _ = tabs_snapshot(mut vs, st)
+        let done_r = cmds_footer_rect(vs, "Done")
+        assert done_r.w > 0.0
+        tabs_click(mut st, mut vs, host, done_r, 150)
+        assert !settings_has_page(st)
+    }
+}

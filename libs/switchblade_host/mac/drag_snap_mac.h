@@ -10,10 +10,15 @@
 #include "desktop_internal.h"
 #include "panel_placement.h"
 
-#define SB_DRAG_SNAP_START_PT     2.0
-#define SB_DRAG_SNAP_ENTER_PT     8.0
-#define SB_DRAG_SNAP_RELEASE_PT   12.0
-#define SB_DRAG_SNAP_WAKE_SUBTYPE 0x5342
+#define SB_DRAG_SNAP_START_PT      2.0
+#define SB_DRAG_SNAP_ENTER_PT      8.0
+#define SB_DRAG_SNAP_RELEASE_PT    12.0
+#define SB_DRAG_SNAP_WAKE_SUBTYPE  0x5342
+#define SB_DRAG_SNAP_DASH_LEN_PT   4.0
+#define SB_DRAG_SNAP_DASH_PITCH_PT 10.0
+#define SB_DRAG_SNAP_DASH_WIDTH_PT 1.0
+#define SB_DRAG_SNAP_CORE_ALPHA    0.50
+#define SB_DRAG_SNAP_HALO_ALPHA    0.24
 
 typedef enum {
     SBDragSnapYNone = 0,
@@ -21,12 +26,17 @@ typedef enum {
     SBDragSnapYHalf = 2,
 } SBDragSnapYKind;
 
+_Static_assert((int)SBDragSnapYNone == (int)SBPanelSnapYNone, "snap Y none mismatch");
+_Static_assert((int)SBDragSnapYThird == (int)SBPanelSnapYThird, "snap Y third mismatch");
+_Static_assert((int)SBDragSnapYHalf == (int)SBPanelSnapYHalf, "snap Y half mismatch");
+
 typedef struct {
     NSPoint         start_mouse;
     NSRect          start_frame;
     bool            moved;
     bool            snapped_x;
     SBDragSnapYKind snapped_y;
+    NSRect          last_screen_frame;
     NSRect          last_visible_frame;
 } SBDragSnapState;
 
@@ -48,6 +58,7 @@ static inline SBDragSnapState sb_drag_snap_begin(NSRect start_frame, NSPoint sta
         .moved = false,
         .snapped_x = false,
         .snapped_y = SBDragSnapYNone,
+        .last_screen_frame = NSZeroRect,
         .last_visible_frame = NSZeroRect,
     };
     return st;
@@ -66,21 +77,22 @@ static inline NSRect sb_drag_snap_unsnapped_rect(
     return NSMakeRect(x, top - panel_size.height, panel_size.width, panel_size.height);
 }
 
-static inline CGFloat sb_drag_snap_y_target(SBDragSnapYKind kind, NSRect visible_frame) {
-    if (kind == SBDragSnapYThird) {
-        return NSMaxY(visible_frame) - NSHeight(visible_frame) / 3.0;
-    }
-    return NSMidY(visible_frame);
+// Upper-third stays relative to visibleFrame (below the menu bar); halfway uses the
+// full display frame so the bar aligns with the physical screen center.
+static inline CGFloat sb_drag_snap_y_target(
+    SBDragSnapYKind kind, NSRect screen_frame, NSRect visible_frame
+) {
+    return panel_snap_y_target((uint8_t)kind, screen_frame, visible_frame);
 }
 
 // Never snap a tall panel so high that its top drag bar slides behind the menu bar.
 static inline bool sb_drag_snap_y_fits(CGFloat target_y, CGFloat panel_h, NSRect visible_frame) {
-    CGFloat origin_y = round(target_y - panel_h * 0.5);
-    return (origin_y + panel_h) <= NSMaxY(visible_frame);
+    return panel_snap_y_fits(target_y, panel_h, visible_frame);
 }
 
 static inline SBDragSnapResult sb_drag_snap_step(
-    SBDragSnapState *st, NSPoint mouse, NSSize panel_size, NSRect visible_frame
+    SBDragSnapState *st, NSPoint mouse, NSSize panel_size,
+    NSRect screen_frame, NSRect visible_frame
 ) {
     CGFloat dx = mouse.x - st->start_mouse.x;
     CGFloat dy = mouse.y - st->start_mouse.y;
@@ -104,22 +116,26 @@ static inline SBDragSnapResult sb_drag_snap_step(
     }
     out.moved = true;
 
-    if (NSIsEmptyRect(visible_frame) || panel_size.width <= 0.0 || panel_size.height <= 0.0) {
+    if (NSIsEmptyRect(screen_frame) || NSIsEmptyRect(visible_frame) ||
+        panel_size.width <= 0.0 || panel_size.height <= 0.0) {
         st->snapped_x = false;
         st->snapped_y = SBDragSnapYNone;
+        st->last_screen_frame = NSZeroRect;
         st->last_visible_frame = NSZeroRect;
         out.origin = NSMakePoint(round(unsnapped.origin.x), round(unsnapped.origin.y));
         return out;
     }
 
-    if (!NSEqualRects(st->last_visible_frame, visible_frame)) {
+    if (!NSEqualRects(st->last_screen_frame, screen_frame) ||
+        !NSEqualRects(st->last_visible_frame, visible_frame)) {
         st->snapped_x = false;
         st->snapped_y = SBDragSnapYNone;
+        st->last_screen_frame = screen_frame;
         st->last_visible_frame = visible_frame;
     }
 
-    // Horizontal axis: panel center snaps to usable display center.
-    CGFloat target_x = NSMidX(visible_frame);
+    // Horizontal axis: panel center snaps to the full display center (ignoring side Docks).
+    CGFloat target_x = NSMidX(screen_frame);
     CGFloat mid_x = unsnapped.origin.x + panel_size.width * 0.5;
     CGFloat thresh_x = st->snapped_x ? SB_DRAG_SNAP_RELEASE_PT : SB_DRAG_SNAP_ENTER_PT;
     if (fabs(mid_x - target_x) <= thresh_x) {
@@ -132,12 +148,12 @@ static inline SBDragSnapResult sb_drag_snap_step(
         out.origin.x = round(unsnapped.origin.x);
     }
 
-    // Vertical axis: visible panel center snaps to 1/3 from top or 1/2 of usable display.
-    // The launcher window resizes directly to the compact bar height (56 pt), so panel_size
-    // is the exact visible card with no transparent padding.
+    // Vertical axis: visible panel center snaps to 1/3 from top of visibleFrame or
+    // 1/2 of the full display frame. The launcher window resizes directly to the compact
+    // bar height (56 pt), so panel_size is the exact visible card with no transparent padding.
     CGFloat mid_y = unsnapped.origin.y + panel_size.height * 0.5;
     if (st->snapped_y != SBDragSnapYNone) {
-        CGFloat latched = sb_drag_snap_y_target(st->snapped_y, visible_frame);
+        CGFloat latched = sb_drag_snap_y_target(st->snapped_y, screen_frame, visible_frame);
         if (!sb_drag_snap_y_fits(latched, panel_size.height, visible_frame) ||
             fabs(mid_y - latched) > SB_DRAG_SNAP_RELEASE_PT) {
             st->snapped_y = SBDragSnapYNone;
@@ -148,7 +164,7 @@ static inline SBDragSnapResult sb_drag_snap_step(
         CGFloat best_dist = SB_DRAG_SNAP_ENTER_PT + 1.0;
         SBDragSnapYKind best_kind = SBDragSnapYNone;
         for (int i = 0; i < 2; i++) {
-            CGFloat ty = sb_drag_snap_y_target(kinds[i], visible_frame);
+            CGFloat ty = sb_drag_snap_y_target(kinds[i], screen_frame, visible_frame);
             if (!sb_drag_snap_y_fits(ty, panel_size.height, visible_frame)) continue;
             CGFloat dist = fabs(mid_y - ty);
             if (dist <= SB_DRAG_SNAP_ENTER_PT && dist < best_dist) {
@@ -159,7 +175,7 @@ static inline SBDragSnapResult sb_drag_snap_step(
         st->snapped_y = best_kind;
     }
     if (st->snapped_y != SBDragSnapYNone) {
-        CGFloat chosen = sb_drag_snap_y_target(st->snapped_y, visible_frame);
+        CGFloat chosen = sb_drag_snap_y_target(st->snapped_y, screen_frame, visible_frame);
         out.origin.y = round(chosen - panel_size.height * 0.5);
         out.show_y = true;
         out.y_kind = st->snapped_y;
@@ -213,11 +229,68 @@ static inline NSScreen *sb_drag_snap_screen_for(
 - (BOOL)canBecomeMainWindow { return NO; }
 @end
 
+// Smooth attenuation in [0, 1] for a dash centered at `pos` along [0, span]:
+// strongest (1.0) along [band_lo, band_hi] (the launcher bar), easing to 0.0 at both edges.
+static inline CGFloat sb_drag_snap_guide_fade(
+    CGFloat pos, CGFloat span, CGFloat band_lo, CGFloat band_hi
+) {
+    if (span <= 0.0) return 0.0;
+    CGFloat lo = fmin(fmax(band_lo, 0.0), span);
+    CGFloat hi = fmin(fmax(band_hi, lo), span);
+    if (pos >= lo && pos <= hi) return 1.0;
+    CGFloat t = 0.0;
+    if (pos < lo) {
+        if (lo <= 0.0) return 0.0;
+        t = (lo - pos) / lo;
+    } else {
+        CGFloat rem = span - hi;
+        if (rem <= 0.0) return 0.0;
+        t = (pos - hi) / rem;
+    }
+    if (t >= 1.0) return 0.0;
+    if (t <= 0.0) return 1.0;
+    return 1.0 - t * t * (3.0 - 2.0 * t);
+}
+
+static inline void sb_drag_snap_stroke_dashes(
+    CGContextRef cg, bool vertical, CGFloat coord, CGFloat span,
+    CGFloat band_lo, CGFloat band_hi, CGFloat width, CGFloat gray, CGFloat max_alpha
+) {
+    if (span <= 0.0 || width <= 0.0 || max_alpha <= 0.0) return;
+    CGFloat pitch = SB_DRAG_SNAP_DASH_PITCH_PT;
+    // Round caps extend half the core width past each endpoint, so inset the segment
+    // to keep the visible core dash SB_DRAG_SNAP_DASH_LEN_PT long.
+    CGFloat half_seg = fmax(0.0, (SB_DRAG_SNAP_DASH_LEN_PT - SB_DRAG_SNAP_DASH_WIDTH_PT) * 0.5);
+    CGFloat anchor = fmin(fmax(0.5 * (band_lo + band_hi), 0.0), span);
+    CGFloat first_k = floor((0.0 - anchor) / pitch);
+    CGFloat last_k = ceil((span - anchor) / pitch);
+
+    CGContextSetLineWidth(cg, width);
+    for (CGFloat k = first_k; k <= last_k; k += 1.0) {
+        CGFloat c = anchor + k * pitch;
+        CGFloat fade = sb_drag_snap_guide_fade(c, span, band_lo, band_hi);
+        if (fade < 0.005) continue;
+        CGFloat a = c - half_seg;
+        CGFloat b = c + half_seg;
+        CGContextSetRGBStrokeColor(cg, gray, gray, gray, max_alpha * fade);
+        CGContextBeginPath(cg);
+        if (vertical) {
+            CGContextMoveToPoint(cg, coord, a);
+            CGContextAddLineToPoint(cg, coord, b);
+        } else {
+            CGContextMoveToPoint(cg, a, coord);
+            CGContextAddLineToPoint(cg, b, coord);
+        }
+        CGContextStrokePath(cg);
+    }
+}
+
 @interface SBDragSnapGuideView : NSView
 @property (nonatomic, assign) BOOL showX;
 @property (nonatomic, assign) BOOL showY;
 @property (nonatomic, assign) CGFloat localX;
 @property (nonatomic, assign) CGFloat localY;
+@property (nonatomic, assign) NSRect localPanelRect;
 @end
 
 @implementation SBDragSnapGuideView
@@ -229,35 +302,46 @@ static inline NSScreen *sb_drag_snap_screen_for(
     if (!self.showX && !self.showY) return;
     NSRect b = self.bounds;
     if (NSIsEmptyRect(b)) return;
+    CGContextRef cg = [NSGraphicsContext currentContext].CGContext;
+    if (!cg) return;
+
     CGFloat sc = (self.window && self.window.backingScaleFactor >= 1.0)
         ? self.window.backingScaleFactor : 2.0;
     CGFloat px = 1.0 / sc;
-    CGFloat core = 1.0;
+    CGFloat core = SB_DRAG_SNAP_DASH_WIDTH_PT;
     CGFloat halo = core + 2.0 * px;
-    CGFloat x0 = round((self.localX - core * 0.5) * sc) / sc;
-    CGFloat y0 = round((self.localY - core * 0.5) * sc) / sc;
+    CGFloat x0 = round((self.localX - core * 0.5) * sc) / sc + core * 0.5;
+    CGFloat y0 = round((self.localY - core * 0.5) * sc) / sc + core * 0.5;
 
-    // Subtle dark flank behind a crisp translucent white 1 pt line so guides stay
-    // legible on both light and dark wallpapers. Draw halos before cores so crossings
-    // stay clean.
-    [[NSColor colorWithWhite:0.0 alpha:0.28] setFill];
+    bool has_panel = !NSIsEmptyRect(self.localPanelRect);
+    CGFloat y_lo = has_panel ? NSMinY(self.localPanelRect) : (self.showY ? y0 : NSMidY(b));
+    CGFloat y_hi = has_panel ? NSMaxY(self.localPanelRect) : y_lo;
+    CGFloat x_lo = has_panel ? NSMinX(self.localPanelRect) : (self.showX ? x0 : NSMidX(b));
+    CGFloat x_hi = has_panel ? NSMaxX(self.localPanelRect) : x_lo;
+
+    // Soft, rounded dashes with a faint dark backing stroke so guides stay legible on
+    // both light and dark wallpapers, fading smoothly from the launcher bar toward the
+    // display edges. Draw halos before cores so crossings stay clean.
+    CGContextSaveGState(cg);
+    CGContextSetLineCap(cg, kCGLineCapRound);
+    CGContextSetBlendMode(cg, kCGBlendModeNormal);
     if (self.showX) {
-        NSRectFillUsingOperation(NSMakeRect(x0 - px, 0.0, halo, b.size.height),
-                                 NSCompositingOperationSourceOver);
+        sb_drag_snap_stroke_dashes(cg, true, x0, b.size.height, y_lo, y_hi,
+                                   halo, 0.0, SB_DRAG_SNAP_HALO_ALPHA);
     }
     if (self.showY) {
-        NSRectFillUsingOperation(NSMakeRect(0.0, y0 - px, b.size.width, halo),
-                                 NSCompositingOperationSourceOver);
+        sb_drag_snap_stroke_dashes(cg, false, y0, b.size.width, x_lo, x_hi,
+                                   halo, 0.0, SB_DRAG_SNAP_HALO_ALPHA);
     }
-    [[NSColor colorWithWhite:1.0 alpha:0.65] setFill];
     if (self.showX) {
-        NSRectFillUsingOperation(NSMakeRect(x0, 0.0, core, b.size.height),
-                                 NSCompositingOperationSourceOver);
+        sb_drag_snap_stroke_dashes(cg, true, x0, b.size.height, y_lo, y_hi,
+                                   core, 1.0, SB_DRAG_SNAP_CORE_ALPHA);
     }
     if (self.showY) {
-        NSRectFillUsingOperation(NSMakeRect(0.0, y0, b.size.width, core),
-                                 NSCompositingOperationSourceOver);
+        sb_drag_snap_stroke_dashes(cg, false, y0, b.size.width, x_lo, x_hi,
+                                   core, 1.0, SB_DRAG_SNAP_CORE_ALPHA);
     }
+    CGContextRestoreGState(cg);
 }
 @end
 
@@ -339,14 +423,20 @@ static inline void sb_drag_snap_guide_update(
 
     CGFloat lx = res->guide_x - visible_frame.origin.x;
     CGFloat ly = res->guide_y - visible_frame.origin.y;
+    NSRect pf = panel.frame;
+    NSRect lpr = NSMakeRect(pf.origin.x - visible_frame.origin.x,
+                            pf.origin.y - visible_frame.origin.y,
+                            pf.size.width, pf.size.height);
     BOOL sx = res->show_x ? YES : NO;
     BOOL sy = res->show_y ? YES : NO;
     if (frame_changed || v.showX != sx || v.showY != sy ||
-        fabs(v.localX - lx) > 0.01 || fabs(v.localY - ly) > 0.01) {
+        fabs(v.localX - lx) > 0.01 || fabs(v.localY - ly) > 0.01 ||
+        !NSEqualRects(v.localPanelRect, lpr)) {
         v.showX = sx;
         v.showY = sy;
         v.localX = lx;
         v.localY = ly;
+        v.localPanelRect = lpr;
         v.needsDisplay = YES;
     }
 
@@ -362,13 +452,13 @@ static inline void sb_drag_snap_guide_update(
 
 static inline SBDragSnapResult sb_drag_snap_apply_step(
     SwitchbladeDesktop *d, NSWindow *win, SBDragSnapState *st,
-    NSPoint mouse, NSRect visible_frame
+    NSPoint mouse, NSRect screen_frame, NSRect visible_frame
 ) {
     if (!d || d->headless || !win || !st) {
         SBDragSnapResult empty = { 0 };
         return empty;
     }
-    SBDragSnapResult res = sb_drag_snap_step(st, mouse, win.frame.size, visible_frame);
+    SBDragSnapResult res = sb_drag_snap_step(st, mouse, win.frame.size, screen_frame, visible_frame);
     if (!res.moved) return res;
     if (!NSEqualPoints(win.frame.origin, res.origin)) {
         [win setFrameOrigin:res.origin];
@@ -403,6 +493,12 @@ static inline void sb_drag_snap_cancel(void) {
     } else {
         dispatch_async(dispatch_get_main_queue(), teardown);
     }
+}
+
+// Onboarding (and temporary system-UI yields) sit at NSNormalWindowLevel; moving the
+// panel aside there must not overwrite the launcher's saved placement (#2211).
+static inline bool sb_drag_snap_should_persist(NSWindowLevel level) {
+    return level != NSNormalWindowLevel;
 }
 
 // Track the drag synchronously in NSEventTrackingRunLoopMode instead of calling
@@ -447,11 +543,12 @@ static inline bool sb_drag_snap_run(SwitchbladeDesktop *d, NSWindow *win, NSEven
                        NSEventMaskKeyDown |
                        NSEventMaskApplicationDefined;
     NSEvent *repost = nil;
+    bool dropped = false;
 
     while (!g_snap_drag_cancelled) {
         SwitchbladeDesktop *cur = desktop_for(host_id);
         if (!cur || cur != d || cur->headless || !atomic_load(&cur->visible) || !win.isVisible) break;
-        if (([NSEvent pressedMouseButtons] & 1u) == 0u) break;
+        if (([NSEvent pressedMouseButtons] & 1u) == 0u) { dropped = true; break; }
 
         @autoreleasepool {
             NSEvent *ev = [NSApp nextEventMatchingMask:mask
@@ -462,6 +559,7 @@ static inline bool sb_drag_snap_run(SwitchbladeDesktop *d, NSWindow *win, NSEven
             if (!ev) continue;
 
             if (ev.type == NSEventTypeLeftMouseUp) {
+                dropped = true;
                 repost = ev;
                 break;
             }
@@ -483,12 +581,14 @@ static inline bool sb_drag_snap_run(SwitchbladeDesktop *d, NSWindow *win, NSEven
                 NSPoint mouse = [NSEvent mouseLocation];
                 NSRect unsnapped = sb_drag_snap_unsnapped_rect(&st, mouse, win.frame.size);
                 NSScreen *scr = sb_drag_snap_screen_for(win, unsnapped, mouse);
+                NSRect sf = scr ? scr.frame : NSZeroRect;
                 NSRect vf = scr ? scr.visibleFrame : NSZeroRect;
-                (void)sb_drag_snap_apply_step(cur, win, &st, mouse, vf);
+                (void)sb_drag_snap_apply_step(cur, win, &st, mouse, sf, vf);
             }
         }
     }
 
+    bool cancelled = g_snap_drag_cancelled;
     [nc removeObserver:close_obs];
     [nc removeObserver:resign_obs];
     sb_drag_snap_guide_release();
@@ -497,8 +597,17 @@ static inline bool sb_drag_snap_run(SwitchbladeDesktop *d, NSWindow *win, NSEven
 
     if (st.moved) {
         SwitchbladeDesktop *cur = desktop_for(host_id);
-        if (cur && cur == d && !cur->headless && win.isVisible) {
-            [win invalidateShadow];
+        if (cur && cur == d && !cur->headless) {
+            if (!sb_drag_snap_should_persist(win.level)) {
+                panel_placement_reset(&cur->automatic_frame);
+            } else if (win.isVisible && dropped && !cancelled) {
+                NSRect vf = !NSIsEmptyRect(st.last_visible_frame)
+                    ? st.last_visible_frame
+                    : (win.screen ? win.screen.visibleFrame : NSZeroRect);
+                CGFloat anchor_h = (cur->h_pt >= 16u) ? (CGFloat)cur->h_pt : win.frame.size.height;
+                desktop_save_panel_placement(cur, win.frame, vf, st.snapped_x, (uint8_t)st.snapped_y, anchor_h);
+            }
+            if (win.isVisible) [win invalidateShadow];
         }
     }
     if (repost && NSApp) {

@@ -401,3 +401,13 @@ test "file ignore globs fold Unicode case on macOS and Windows while staying exa
         assert idxt_has(linux_idx, keep)
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn fi_zero_alloc_probe(hidden: Vec<str>, pats: Vec<str>, path: str) -> bool {
+    file_is_excluded(hidden, pats, path, false, Platform.MacOS)
+}
+
+test "file_ignore hot leaves stay zero-alloc" {
+    assert fi_zero_alloc_probe(["/tmp/secret"], ["*.log"], "/tmp/app/debug.log")
+    assert !fi_zero_alloc_probe(["/tmp/secret"], ["*.log"], "/tmp/app/main.blood")
+}

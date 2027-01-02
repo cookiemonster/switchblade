@@ -4,9 +4,9 @@
 namespace switchblade
 
 @derive(Eq, Copy)
-pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, MenuBarMeeting, MenuBarMeetingLead, MenuBarMeetingHideAfter, MenuBarMeetingHideTitles, MenuBarMeetingLinksOnly, SnippetsAutoExpand, RecordCalcHistory, DefaultCurrency, EmojiSkinTone, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenShare, ImportLauncher, FilesInSearch, FileIncludeFolders, FileIgnorePatterns, ScriptsScanPath, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Commands, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ClipEncrypt, ExtensionsFolder, OpenCodeEnabled, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, NowPlaying, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, GroupMeetings, GroupWindowManagement, GroupPermissions, GroupUpdates, GroupMore, GroupIndexing, GroupLimits, GroupGlassMotion }
+pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, MenuBarMeeting, MenuBarMeetingLead, MenuBarMeetingHideAfter, MenuBarMeetingHideTitles, MenuBarMeetingLinksOnly, SnippetsAutoExpand, RecordCalcHistory, DefaultCurrency, EmojiSkinTone, WindowGaps, AlmostMaximizeSize, WindowCycling, ScreenShare, ImportLauncher, FilesInSearch, FileIncludeFolders, FileIgnorePatterns, ScriptsScanPath, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Commands, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, CmdGraveSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ClipEncrypt, ExtensionsFolder, OpenCodeEnabled, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, NowPlaying, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, GroupMeetings, GroupWindowManagement, GroupPermissions, GroupUpdates, GroupMore, GroupIndexing, GroupLimits, GroupGlassMotion }
 
-priv const SETTING_ROW_COUNT: u64 = 74
+priv const SETTING_ROW_COUNT: u64 = 75
 
 pub struct SettingMeta {
     pub row: SettingRow
@@ -24,7 +24,7 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
     match r {
         .Appearance => SettingMeta { row: SettingRow.Appearance, support: PlatformSupport.All, slug: "appearance", title: "Appearance", symbol: "sun.max", section: SettingsSection.Appearance, keywords: "appearance theme dark light mode system auto automatic night day", linux_keywords: "", cycles: true }
         .Accent => SettingMeta { row: SettingRow.Accent, support: PlatformSupport.All, slug: "accent", title: "Accent", symbol: "paintpalette.fill", section: SettingsSection.Appearance, keywords: "color colour theme tint sapphire monochrome copper teal appearance", linux_keywords: "", cycles: true }
-        .AppIcon => SettingMeta { row: SettingRow.AppIcon, support: PlatformSupport.MacAndWindows, slug: "app_icon", title: "App Icon", symbol: "app.badge", section: SettingsSection.Appearance, keywords: "edition badge squircle vamp velvet comb spork bubble wand tulip flower scoop thread icon studio finish appearance", linux_keywords: "", cycles: false }
+        .AppIcon => SettingMeta { row: SettingRow.AppIcon, support: PlatformSupport.MacAndWindows, slug: "app_icon", title: "App Icon", symbol: "app.badge", section: SettingsSection.Appearance, keywords: "app icon edition badge squircle vamp velvet comb spork bubble wand tulip flower scoop thread icon studio finish appearance", linux_keywords: "", cycles: false }
         .UiScale => SettingMeta { row: SettingRow.UiScale, support: PlatformSupport.All, slug: "ui_scale", title: "Interface Size", symbol: "textformat.size", section: SettingsSection.Appearance, keywords: "appearance interface size scale zoom font text bigger larger compact small medium large xl", linux_keywords: "", cycles: true }
         .LabsFocusedSearch => SettingMeta { row: SettingRow.LabsFocusedSearch, support: PlatformSupport.All, slug: "default_panel", title: "Default Panel", symbol: "rectangle.expand.vertical", section: SettingsSection.Appearance, keywords: "appearance default panel expand expanded open startup focused search compact capsule spotlight", linux_keywords: "appearance default panel expand expanded open startup focused search compact capsule bar", cycles: true }
         .Glass => SettingMeta { row: SettingRow.Glass, support: PlatformSupport.MacAndWindows, slug: "glass", title: "Glass", symbol: "circle.lefthalf.filled", section: SettingsSection.Appearance, keywords: "theme preset mist dusk obsidian carbon solid custom appearance", linux_keywords: "", cycles: true }
@@ -42,6 +42,7 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .SnippetsAutoExpand => SettingMeta { row: SettingRow.SnippetsAutoExpand, support: PlatformSupport.MacAndWindows, slug: "snippets_auto_expand", title: "Auto-Expand Snippets", symbol: "text.quote", section: SettingsSection.General, keywords: "snippets auto expand autocomplete trigger global typing text expansion editor opt in", linux_keywords: "", cycles: false }
         .ScreenShare => SettingMeta { row: SettingRow.ScreenShare, support: PlatformSupport.MacAndWindows, slug: "screen_share", title: "Hide from Screen Share", symbol: "eye.slash", section: SettingsSection.General, keywords: "privacy recording zoom capture screenshot general", linux_keywords: "", cycles: false }
         .CmdTabSwitcher => SettingMeta { row: SettingRow.CmdTabSwitcher, support: PlatformSupport.MacAndWindows, slug: "cmd_tab_switcher", title: "Replace ⌘Tab Switcher", symbol: "macwindow.on.rectangle", section: SettingsSection.Hotkeys, keywords: "cmd tab command window switcher contexts alt tab replace hotkeys", linux_keywords: "", cycles: false }
+        .CmdGraveSwitcher => SettingMeta { row: SettingRow.CmdGraveSwitcher, support: PlatformSupport.MacOnly, slug: "cmd_grave_switcher", title: "Also Replace ⌘` Switcher", symbol: "macwindow.on.rectangle", section: SettingsSection.Hotkeys, keywords: "cmd grave backtick tilde command window switcher same app next window replace hotkeys", linux_keywords: "", cycles: false }
         .Hyperkey => SettingMeta { row: SettingRow.Hyperkey, support: PlatformSupport.MacAndWindows, slug: "hyperkey", title: "Hyperkey", symbol: "capslock", section: SettingsSection.Hotkeys, keywords: "hyper key caps lock capslock control option command modifier remap chord escape hotkeys", linux_keywords: "", cycles: false }
         .HotkeyToggleVisibility => SettingMeta { row: SettingRow.HotkeyToggleVisibility, support: PlatformSupport.MacOnly, slug: "hotkey_toggle_visibility", title: "Toggle App Visibility", symbol: "eye.slash", section: SettingsSection.Hotkeys, keywords: "toggle visibility hide app hotkey shortcut frontmost again press show peek raycast hotkeys", linux_keywords: "", cycles: false }
         .WindowGaps => SettingMeta { row: SettingRow.WindowGaps, support: PlatformSupport.All, slug: "window_gaps", title: "Window Gaps", symbol: "rectangle.split.2x1", section: SettingsSection.General, keywords: "window gaps tile tiling snap margin padding spacing border general", linux_keywords: "", cycles: true }
@@ -100,7 +101,7 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
 }
 
 /// Every row in list order: grouped by tab, and within a tab the everyday choices first.
-priv const SETTING_ROWS: [SettingRow; 74] = [
+priv const SETTING_ROWS: [SettingRow; 75] = [
     SettingRow.LoginItem, SettingRow.MenuBarIcon, SettingRow.GroupMeetings, SettingRow.MeetingNotifications,
     SettingRow.MenuBarMeeting, SettingRow.MenuBarMeetingLead, SettingRow.MenuBarMeetingHideAfter,
     SettingRow.MenuBarMeetingHideTitles, SettingRow.MenuBarMeetingLinksOnly, SettingRow.SnippetsAutoExpand,
@@ -115,7 +116,7 @@ priv const SETTING_ROWS: [SettingRow; 74] = [
     SettingRow.Appearance, SettingRow.Glass, SettingRow.Accent, SettingRow.UiScale,
     SettingRow.LabsFocusedSearch, SettingRow.Widgets, SettingRow.AppIcon, SettingRow.GroupGlassMotion,
     SettingRow.LabsExpandMotion, SettingRow.GlassKnobs,
-    SettingRow.SummonHotkey, SettingRow.CmdTabSwitcher, SettingRow.Hyperkey, SettingRow.HotkeyToggleVisibility,
+    SettingRow.SummonHotkey, SettingRow.CmdTabSwitcher, SettingRow.CmdGraveSwitcher, SettingRow.Hyperkey, SettingRow.HotkeyToggleVisibility,
     SettingRow.ClipboardHistory, SettingRow.ClipEnterAction, SettingRow.LinkPreviews, SettingRow.ClipRetention,
     SettingRow.ClipIgnoredApps, SettingRow.ClipIgnoreSecrets, SettingRow.GroupLimits, SettingRow.ClipMaxItems,
     SettingRow.ClipMaxBytes, SettingRow.ClipIgnoredPatterns, SettingRow.ClipEncrypt,
@@ -130,6 +131,7 @@ pub fn SettingRow.from_ix(i: u64) -> SettingRow {
 }
 
 pub fn SettingMeta.title_on(m: SettingMeta, platform: Platform) -> str {
+    if m.row is .AppIcon { return app_icon_picker_title(platform) }
     if platform.is_windows() {
         match m.row {
             .LoginItem => "Start with Windows"
@@ -197,7 +199,7 @@ priv fn settings_visible_rows_for(query: str, platform: Platform) -> Vec<Setting
             let keep: bool = true
             let all_title: bool = true
             for t in terms {
-                let in_title = setting_ascii_icontains(title, t)
+                let in_title = setting_ascii_icontains(title, t) || (m.row is .AppIcon && setting_ascii_icontains(m.title, t))
                 if !in_title {
                     all_title = false
                     if find_sub_from(kws, t, 0) is .None {
@@ -357,6 +359,7 @@ pub struct SettingsSnapshot {
     pub menu_bar_meeting_hide_titles: bool = false
     pub menu_bar_meeting_links_only: bool = false
     pub cmd_tab_switcher: bool = false
+    pub cmd_grave_switcher: bool = true
     pub hyperkey: str = "Off"
     pub hotkey_toggle_visibility: bool = false
     pub window_gaps: str = "0 pt"
@@ -464,6 +467,7 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         menu_bar_meeting_hide_titles: st.overrides.menu_bar_meeting.hide_titles,
         menu_bar_meeting_links_only: st.overrides.menu_bar_meeting.links_only,
         cmd_tab_switcher: st.overrides.cmd_tab_switcher,
+        cmd_grave_switcher: st.overrides.cmd_grave_switcher,
         hyperkey: hyperkey_settings_summary(st),
         hotkey_toggle_visibility: st.overrides.hotkey_toggle_visibility,
         window_gaps: win_gaps_label(st.overrides.window_gaps_pt, st.platform),
@@ -601,6 +605,7 @@ priv fn app_toggle_scripts_scan_path(mut st: LauncherState, host: HostHandle, no
 priv fn app_toggle_record_calc_history(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
     let next = !st.overrides.record_calc_history
     st.overrides.record_calc_history = next
+    if !next && st.calc_history.items.len() == 0 { st.rows.retain(|r: DisplayRow| -> bool { r.uri_key != "cmd:calc_history" }) }
     app_commit_override_toggle(mut st, host, next, "Calculator History recording on", "Calculator History recording off", now_ns)
 }
 
@@ -613,7 +618,8 @@ priv fn app_toggle_ignore_secrets(mut st: LauncherState, host: HostHandle, now_n
 priv fn app_toggle_clip_encrypt(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Fs } {
     let want = !st.overrides.clip_encrypt
     match app_set_clip_encrypt(mut st, want) {
-        .Ok(_) => {
+        .Ok(changed) => {
+            if changed && !want { app_clip_queue_pending_ocr(st, host) }
             host_haptic(host, HapticKind.Alignment)
             app_set_toast(mut st, if want { "Clipboard encryption on" } else { "Clipboard encryption off" }, now_ns)
         }
@@ -653,22 +659,27 @@ priv fn app_settings_step_glass(mut st: LauncherState, host: HostHandle, forward
 /// Step a clipboard policy row and persist it; tighter limits that would drop clips wait until
 /// leaving Settings so cycling past a smaller value does not delete history.
 priv fn app_settings_step_clip(mut st: LauncherState, host: HostHandle, row: SettingRow, forward: bool, now_ns: u64) needs { AppServices, std.sys.Fs, std.sys.Clock } {
+    let (prev_ret, prev_items, prev_bytes, prev_enter) = (st.overrides.clip_retention, st.overrides.clip_max_items, st.overrides.clip_max_bytes, st.overrides.clip_enter_action)
+    if row == SettingRow.ClipEnterAction { st.overrides.clip_enter_action = prev_enter.step(forward) }
+    else if row == SettingRow.ClipRetention { st.overrides.clip_retention = prev_ret.step(forward) }
+    else if row == SettingRow.ClipMaxItems { st.overrides.clip_max_items = prev_items.step(forward) }
+    else if row == SettingRow.ClipMaxBytes { st.overrides.clip_max_bytes = prev_bytes.step(forward) }
+    if st.is_live() && !try_save_override_store(st.home, st.overrides) {
+        st.overrides.clip_retention = prev_ret
+        st.overrides.clip_max_items = prev_items
+        st.overrides.clip_max_bytes = prev_bytes
+        st.overrides.clip_enter_action = prev_enter
+        app_set_toast(mut st, "Couldn't save settings", now_ns)
+        return ()
+    }
     let msg = if row == SettingRow.ClipEnterAction {
-        st.overrides.clip_enter_action = st.overrides.clip_enter_action.step(forward)
         st.clipboard.enter_action = st.overrides.clip_enter_action
         ""
     } else {
-        if row == SettingRow.ClipRetention {
-            st.overrides.clip_retention = st.overrides.clip_retention.step(forward)
-        } else if row == SettingRow.ClipMaxItems {
-            st.overrides.clip_max_items = st.overrides.clip_max_items.step(forward)
-        } else if row == SettingRow.ClipMaxBytes {
-            st.overrides.clip_max_bytes = st.overrides.clip_max_bytes.step(forward)
-        }
         app_settings_stage_clip_limits(mut st, now_epoch_s())
     }
     host_haptic(host, HapticKind.Alignment)
-    app_save_overrides_toast(mut st, msg, now_ns)
+    if msg.len() > 0 { app_set_toast(mut st, msg, now_ns) } else { app_clear_toast(mut st) }
     st.dirty = true
 }
 
@@ -690,7 +701,7 @@ priv fn app_toggle_labs_focused_search(mut st: LauncherState, host: HostHandle, 
 priv fn app_toggle_cmd_tab_switcher(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
     st.overrides.cmd_tab_switcher = !st.overrides.cmd_tab_switcher
     st.overrides.cmd_tab_switcher_set = true
-    let live = host_set_cmd_tab_switcher(host, st.overrides.cmd_tab_switcher)
+    let live = host_set_cmd_tab_switcher(host, st.overrides.cmd_tab_switcher, st.overrides.cmd_grave_switcher)
     let on_msg = if st.platform.is_windows() {
         if live { "Alt+Tab window switcher on" } else { "Alt+Tab switcher on (shortcut hook unavailable)" }
     } else if live {
@@ -700,6 +711,19 @@ priv fn app_toggle_cmd_tab_switcher(mut st: LauncherState, host: HostHandle, now
     }
     let off_msg = if st.platform.is_windows() { "Alt+Tab window switcher off" } else { "⌘Tab window switcher off" }
     app_commit_override_toggle(mut st, host, st.overrides.cmd_tab_switcher, on_msg, off_msg, now_ns)
+}
+
+priv fn app_toggle_cmd_grave_switcher(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {
+    st.overrides.cmd_grave_switcher = !st.overrides.cmd_grave_switcher
+    let live = host_set_cmd_tab_switcher(host, st.overrides.cmd_tab_switcher, st.overrides.cmd_grave_switcher)
+    let on_msg = if !st.overrides.cmd_tab_switcher {
+        "⌘` switcher on (when ⌘Tab switcher is on)"
+    } else if live {
+        "⌘` window switcher on"
+    } else {
+        "⌘` switcher on (grant Accessibility in Permissions)"
+    }
+    app_commit_override_toggle(mut st, host, st.overrides.cmd_grave_switcher, on_msg, "⌘` window switcher off", now_ns)
 }
 
 priv fn app_toggle_hotkey_visibility(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { AppServices } {

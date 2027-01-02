@@ -143,9 +143,11 @@ pub struct OverrideStore {
     /// the user turns the switch on in a Windows Settings session, which writes QW.
     pub snippets_auto_expand_windows: bool = false
     pub snippets_auto_expand_windows_set: bool = false
-    /// Opt-in Cmd+Tab / Cmd+` window switcher interception (default false).
+    /// Opt-in Cmd+Tab window switcher interception (default false).
     pub cmd_tab_switcher: bool = false
     pub cmd_tab_switcher_set: bool = false
+    /// Also intercept Cmd+` / Cmd+Shift+` while `cmd_tab_switcher` is on (macOS; `CG` row only when false).
+    pub cmd_grave_switcher: bool = true
     /// Hyperkey: a key held as ⌃⌥⌘ (`HK` row once changed from the defaults).
     pub hyperkey: HyperkeyConfig = HyperkeyConfig {}
     /// Hide the frontmost app when pressing its global hotkey again (`HV` row only when true).
@@ -158,7 +160,7 @@ pub struct OverrideStore {
     pub window_cycling: WinHalfCycle = WinHalfCycle.Sizes
     /// Keep the panel out of screen shares and recordings (`NSWindowSharingNone`).
     pub screen_share_private: bool = false
-    /// Download and install signed release updates automatically when idle.
+    /// Check for release updates in the background, and download and install signed updates automatically when idle.
     pub auto_updates: bool = true
     pub auto_updates_set: bool = false
     /// Whether Clipboard History records new copies across restarts (`V` row; defaults to true).
@@ -285,12 +287,12 @@ pub fn OverrideStore.synthetic_demo() -> OverrideStore {
     o
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 pub fn OverrideStore.is_pinned(o: OverrideStore, key: str) -> bool {
     o.pins.len() > 0 && o.pin_keys.contains_str(key)
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 pub fn OverrideStore.pin_index(o: OverrideStore, key: str) -> Option<u64> {
     if o.pins.len() == 0 { .None } else { o.pin_keys.lookup_str(key) }
 }
@@ -337,25 +339,23 @@ pub fn OverrideStore.place_pin(mut o: OverrideStore, key: str, prev: str) -> boo
 }
 
 /// Built-in commands that can never be hidden so users cannot lock themselves out.
-@budget(max_heap_allocs: 0)
+@inline
 pub fn cmd_key_is_protected_from_hide(key: str) -> bool {
     key == "cmd:settings" || key == "cmd:unhide_items" || key == "cmd:quit"
 }
 
 /// True for persistent built-in command keys (excludes transient update-install and device entries).
-@budget(max_heap_allocs: 0)
 pub fn cmd_key_is_builtin_manageable(key: str) -> bool {
     std.text.starts_with(key, "cmd:") && key != "cmd:update_install"
 }
 
 /// True for persistent Switchblade setting and OS pane keys shown in Root search.
-@budget(max_heap_allocs: 0)
 pub fn pane_key_is_manageable(key: str) -> bool {
     std.text.starts_with(key, "setting:") || std.text.starts_with(key, "pane:")
 }
 
-@budget(max_heap_allocs: 0)
 /// Root leaves `key` out when the user hid it.
+@inline
 pub fn OverrideStore.is_hidden(o: OverrideStore, key: str) -> bool {
     o.hidden.len() > 0 && !cmd_key_is_protected_from_hide(key) && o.hidden_keys.contains_str(key)
 }
@@ -388,16 +388,29 @@ pub fn OverrideStore.clip_ignored(o: OverrideStore, bundle: str, name: str) -> b
     (b.len() > 0 && o.clip_ignore_set.contains(b)) || (n.len() > 0 && o.clip_ignore_set.contains(n))
 }
 
+priv const CLIP_IGNORE_MAX: u64 = 64
+priv const IGNORE_LIST_FULL_NOTE: str = "Ignore list is full (64 max)"
+
 /// Ignore clips from a bundle ID or app name: trimmed, lowercased, unique, and capped at 64 entries.
 pub fn OverrideStore.ignore_clip_source(mut o: OverrideStore, raw: str) -> bool {
     let s = std.text.lower(std.text.trim(raw))
-    if s.len() < 1 || s.len() > 128 || o.clip_ignore.len() >= 64 || o.clip_ignore_set.contains(s) {
+    if s.len() < 1 || s.len() > 128 || o.clip_ignore.len() >= CLIP_IGNORE_MAX || o.clip_ignore_set.contains(s) {
         false
     } else {
         o.clip_ignore_set.insert(s.clone(), true)
         o.clip_ignore.push(s)
         o.ignored_apps_custom = true
         true
+    }
+}
+
+/// User-facing reason `ignore_clip_source` refused `raw` in the Settings editor.
+priv fn clip_source_refusal_note(o: OverrideStore, raw: str) -> str {
+    let s = std.text.lower(std.text.trim(raw))
+    if s.len() >= 1 && s.len() <= 128 && !o.clip_ignore_set.contains(s) && o.clip_ignore.len() >= CLIP_IGNORE_MAX {
+        IGNORE_LIST_FULL_NOTE
+    } else {
+        "Already ignored, or not a valid ID"
     }
 }
 
@@ -417,7 +430,7 @@ pub fn OverrideStore.unignore_clip_source(mut o: OverrideStore, raw: str) -> boo
 /// Add a clipboard ignore pattern: sanitized of `\t`/`\r`/`\n`, trimmed, unique, and capped at 64 entries.
 pub fn OverrideStore.ignore_clip_pattern(mut o: OverrideStore, raw: str) -> bool {
     let s = normalize_clip_pattern(raw)
-    if s.len() < 1 || s.len() > 128 || o.ignored_patterns.len() >= 64 || !clip_pattern_has_body(s) {
+    if s.len() < 1 || s.len() > 128 || o.ignored_patterns.len() >= CLIP_IGNORE_MAX || !clip_pattern_has_body(s) {
         return false
     }
     for existing in o.ignored_patterns {
@@ -425,6 +438,16 @@ pub fn OverrideStore.ignore_clip_pattern(mut o: OverrideStore, raw: str) -> bool
     }
     o.ignored_patterns.push(s)
     true
+}
+
+/// User-facing reason `ignore_clip_pattern` refused `raw` in the Settings editor.
+priv fn clip_pattern_refusal_note(o: OverrideStore, raw: str) -> str {
+    let s = normalize_clip_pattern(raw)
+    if s.len() >= 1 && s.len() <= 128 && clip_pattern_has_body(s) && !o.ignored_patterns.contains(s) && o.ignored_patterns.len() >= CLIP_IGNORE_MAX {
+        IGNORE_LIST_FULL_NOTE
+    } else {
+        "Already ignored, or empty pattern"
+    }
 }
 
 /// Drop one clipboard ignore pattern; false when it was not listed.

@@ -166,6 +166,7 @@ NSString *gui2_subtask_run_streaming(NSString *exe_path, NSArray<NSString *> *ar
 void     gui2_scripts_push_progress(NSString *tag, uint64_t mode_code, NSString *lines);
 uint64_t gui2_scripts_run_async(void *ctx, Gui2AsyncNotifyCb cb, bool headless, const uint8_t *path, uint64_t path_len, uint64_t mode_code, const uint8_t *arg, uint64_t arg_len, const uint8_t *stdin_text, uint64_t stdin_len, const uint8_t *cwd, uint64_t cwd_len, const uint8_t *sel, uint64_t sel_len);
 void     gui2_scripts_push_result_record(NSString *tag, int exit_code, uint64_t mode_code, NSString *text);
+NSString *ext_augmented_path_string(void);
 
 // Active browser tab & OS deep-link queue (ctl_mac.m, url_mac.m).
 uint64_t gui2_ctl_read_active_browser_tab(pid_t prev_pid, uint8_t *buf, uint64_t cap);
@@ -175,6 +176,10 @@ void     switchblade_url_attach(uint64_t host);
 void     switchblade_url_detach(uint64_t host);
 void     switchblade_drop_attach(uint64_t host);
 void     switchblade_drop_detach(uint64_t host);
+
+// Cancellable hidden-state memory trim for persisted clipboard blobs and libmalloc (secret_mac.m).
+void     switchblade_hide_trim_set_hidden(bool hidden);
+void     switchblade_hide_trim_cancel(void);
 
 // Desktop host state & wake-up helpers (desktop_mac.m).
 uint64_t switchblade_desktop_attached_host(uint64_t host);

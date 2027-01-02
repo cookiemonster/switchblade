@@ -7,14 +7,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "switchblade_abi.h"
+
 // Longest edge of a preview, in both logical and texture pixels.
 #define SB_TCACHE_PREVIEW_MAX_PX 1536u
 // Total RGBA8 bytes held by cached textures. One maximum-size preview (9 MiB) always fits,
 // with room to spare for a full panel of grid cards.
 #define SB_TCACHE_BUDGET_BYTES (24uLL * 1024uLL * 1024uLL)
-// Marks preview keys, so queued, ready and cached previews can be found without extra state.
-// Bit 63 stays reserved for macOS contact keys.
+// Marks preview and card keys so queued, ready and cached entries can be found on hide
+// without extra state. Bit 63 stays reserved for macOS contact keys.
 #define SB_TCACHE_PREVIEW_KEY (UINT64_C(1) << 62)
+#define SB_TCACHE_CARD_KEY    (UINT64_C(1) << 61)
+#define SB_TCACHE_HIDE_MASK   (SB_TCACHE_PREVIEW_KEY | SB_TCACHE_CARD_KEY)
 // Total inset materialize_host_media (src/ui/ui_helpers.blood) leaves inside a preview stage.
 #define SB_TCACHE_STAGE_INSET 20u
 
@@ -83,17 +87,33 @@ static inline SbPreviewPlan sb_tcache_preview_plan(uint32_t src_w, uint32_t src_
     return p;
 }
 
-// Tags a cache key by kind. Preview keys also fold in the scale their texture was sized for.
-static inline uint64_t sb_tcache_tag_key(uint64_t key, bool preview, float scale) {
-    key &= ~SB_TCACHE_PREVIEW_KEY;
-    if (!preview) return key ? key : 1uLL;
-    uint64_t q = (uint64_t)llround(sb_tcache_scale(scale) * 100.0);
-    key = (key ^ (q * UINT64_C(0x9E3779B97F4A7C15))) * UINT64_C(1099511628211);
-    return (key & ~(UINT64_C(1) << 63)) | SB_TCACHE_PREVIEW_KEY;
+// Previews and cards (GIF, screenshot, plugin, link) are released when the panel hides;
+// mini row icons, favicons and contacts stay warm so list rows do not pop in.
+static inline bool sb_tcache_kind_release_on_hide(uint64_t kind) {
+    return kind == SWITCHBLADE_THUMB_PREVIEW || kind == SWITCHBLADE_THUMB_CARD;
+}
+
+// Tags a non-contact cache key by kind. Preview keys also fold in the scale their texture
+// was sized for; card keys already encode device-pixel dimensions and only set the card bit.
+static inline uint64_t sb_tcache_tag_key(uint64_t key, uint64_t kind, float scale) {
+    key &= ~SB_TCACHE_HIDE_MASK;
+    if (kind == SWITCHBLADE_THUMB_PREVIEW) {
+        uint64_t q = (uint64_t)llround(sb_tcache_scale(scale) * 100.0);
+        key = (key ^ (q * UINT64_C(0x9E3779B97F4A7C15))) * UINT64_C(1099511628211);
+        return (key & ~((UINT64_C(1) << 63) | SB_TCACHE_CARD_KEY)) | SB_TCACHE_PREVIEW_KEY;
+    }
+    if (sb_tcache_kind_release_on_hide(kind)) {
+        return (key & ~(UINT64_C(1) << 63)) | SB_TCACHE_CARD_KEY;
+    }
+    return key ? key : 1uLL;
 }
 
 static inline bool sb_tcache_is_preview(uint64_t key) {
     return (key >> 62) == 1u;
+}
+
+static inline bool sb_tcache_release_on_hide(uint64_t key) {
+    return (key & (UINT64_C(1) << 63)) == 0u && (key & SB_TCACHE_HIDE_MASK) != 0u;
 }
 
 // `first` points at slot 0's SbThumbUse; `stride` is the size of one platform slot.

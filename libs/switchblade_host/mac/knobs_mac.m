@@ -452,7 +452,7 @@ static void knobs_float_color_panel(NSColorPanel *cp) {
 
 - (void)refreshSwatchRings {
     for (int i = 0; i < KNOB_SWATCH_COUNT; i++) {
-        BOOL match = (_knobs.fill_rgb == kTintSwatches[i].fill_rgb);
+        BOOL match = (_knobs.fill_rgb != 0 && (_knobs.fill_rgb & KNOB_RGB_MASK) == kTintSwatches[i].fill_rgb);
         if (i == 0 && _colorSat < 0.02f) match = YES;
         _swatchBtns[i].layer.borderWidth = match ? 2.0 : 1.0;
         _swatchBtns[i].layer.borderColor = match
@@ -468,7 +468,7 @@ static void knobs_float_color_panel(NSColorPanel *cp) {
     self.hueValLabel.stringValue = [NSString stringWithFormat:@"%.0f°", _colorHue];
     self.satValLabel.stringValue = [NSString stringWithFormat:@"%.0f%%", _colorSat * 100.0f];
     self.toneValLabel.stringValue = [NSString stringWithFormat:@"%.0f%%", _colorVal * 100.0f];
-    self.colorWell.color = nscolor_from_rgb24(_knobs.fill_rgb ? _knobs.fill_rgb : 0x0E0E0Eu);
+    self.colorWell.color = nscolor_from_rgb24(knobs_unpack_rgb(_knobs.fill_rgb, 0x0E0E0Eu));
     [self refreshSwatchRings];
 }
 
@@ -490,8 +490,8 @@ static void knobs_float_color_panel(NSColorPanel *cp) {
 - (void)commitColorFromHSV {
     uint32_t fill = 0, rim = 0;
     glass_colors_from_hsv(_colorHue, fminf(fmaxf(_colorSat, 0.0f), 1.0f), fminf(fmaxf(_colorVal, kToneMin), kToneMax), &fill, &rim);
-    _knobs.fill_rgb = fill;
-    _knobs.rim_rgb = rim;
+    _knobs.fill_rgb = knobs_pack_rgb(fill);
+    _knobs.rim_rgb = knobs_pack_rgb(rim);
     [self commitColorChange];
 }
 
@@ -504,7 +504,7 @@ static void knobs_float_color_panel(NSColorPanel *cp) {
         self.editingId = knobs_find_preset(self.savedPresets, active) ? active : 0;
     }
     self.styleSeg.selectedSegment = (k->native_style >= 0.5f) ? 1 : 0;
-    [self adoptColorFromFill:(k->fill_rgb ? k->fill_rgb : 0x0E0E0Eu) neutral:NO];
+    [self adoptColorFromFill:knobs_unpack_rgb(k->fill_rgb, 0x0E0E0Eu) neutral:NO];
     [self refreshColorControls];
     for (int i = 0; i < KNOB_SLIDER_COUNT; i++) {
         float fv = get_knob_field(k, i);
@@ -604,9 +604,9 @@ static void knobs_float_color_panel(NSColorPanel *cp) {
     if (_syncing) return;
     NSInteger idx = sender.tag;
     if (idx < 0 || idx >= KNOB_SWATCH_COUNT) return;
-    _knobs.fill_rgb = kTintSwatches[idx].fill_rgb;
-    _knobs.rim_rgb = kTintSwatches[idx].rim_rgb;
-    [self adoptColorFromFill:_knobs.fill_rgb neutral:(idx == 0)];
+    _knobs.fill_rgb = knobs_pack_rgb(kTintSwatches[idx].fill_rgb);
+    _knobs.rim_rgb = knobs_pack_rgb(kTintSwatches[idx].rim_rgb);
+    [self adoptColorFromFill:kTintSwatches[idx].fill_rgb neutral:(idx == 0)];
     [self commitColorChange];
 }
 
@@ -619,8 +619,8 @@ static void knobs_float_color_panel(NSColorPanel *cp) {
     float picked_s = fminf(fmaxf(s, 0.0f), 1.0f);
     uint32_t unused_fill = 0, rim = 0;
     glass_colors_from_hsv(h, picked_s, v, &unused_fill, &rim);
-    _knobs.fill_rgb = rgb;
-    _knobs.rim_rgb = rim;
+    _knobs.fill_rgb = knobs_pack_rgb(rgb);
+    _knobs.rim_rgb = knobs_pack_rgb(rim);
     [self adoptColorFromFill:rgb neutral:(picked_s < 0.015f)];
     [self commitColorChange];
 }

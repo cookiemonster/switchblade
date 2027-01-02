@@ -84,6 +84,16 @@ priv fn app_audio_enter(mut st: LauncherState) needs { Devices, std.sys.Clock } 
 /// headless runs keep the demo desk; an empty live read means the background probe has not finished
 /// yet, so any prior snapshot (or unloaded state) stays intact until `MENU_AUDIO_READY`.
 priv fn app_audio_reload(mut st: LauncherState) needs { Devices, std.sys.Clock } {
+    app_audio_reload_inner(mut st, false)
+}
+
+/// Request a nonblocking background audio refresh and keep any cached snapshot's existing
+/// `fetched_ns` age until `MENU_AUDIO_READY` delivers a fresh probe.
+priv fn app_audio_reload_passive(mut st: LauncherState) needs { Devices, std.sys.Clock } {
+    app_audio_reload_inner(mut st, true)
+}
+
+priv fn app_audio_reload_inner(mut st: LauncherState, passive: bool) needs { Devices, std.sys.Clock } {
     let keep = app_audio_selection(st)
     if !st.is_live() {
         if !st.live.audio.loaded && st.live.audio.devices.len() == 0 {
@@ -94,10 +104,10 @@ priv fn app_audio_reload(mut st: LauncherState) needs { Devices, std.sys.Clock }
             st.live.audio.show_ignored = show_ignored
         }
     } else {
-        let raw = host_audio_read()
+        let raw = if passive { host_audio_read_passive() } else { host_audio_read() }
         if raw.len() == 0 { return () }
         AudioState.parse_tsv(mut st.live.audio, raw)
-        st.live.audio.fetched_ns = std.sys.Clock.now()
+        if !passive { st.live.audio.fetched_ns = std.sys.Clock.now() }
     }
     AudioState.rebuild_filtered(mut st.live.audio, if st.mode is ViewMode.Audio { st.query } else { "" })
     app_sync_audio_cmds(mut st)

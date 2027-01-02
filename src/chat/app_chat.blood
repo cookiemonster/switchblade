@@ -52,6 +52,10 @@ priv fn app_adopt_oc_session(
         if st.chat.turns.len() > 0 || st.chat.session_created {
             let old_sid = ChatState.session_id(st.chat)
             app_oc_delete(mut st, host, old_sid)
+            if st.chat.run_sid.len() == 0 {
+                st.chat.gen = st.chat.gen + 1
+                app_save_chat_gen(st, st.chat.gen)
+            }
         }
     }
     ChatState.adopt(mut st.chat, sid, title, dir_name)
@@ -283,9 +287,15 @@ priv fn app_save_chat_gen(st: LauncherState, gen: u64) needs { Store } {
     if !st.chat.gen_read_failed { save_chat_gen(st.home, gen) }
 }
 
-priv fn app_chat_dispatch_ask(mut st: LauncherState, host: HostHandle, sid: str, prompt: str, files: Vec<ChatAttachment>) needs { Http } {
+priv fn app_chat_dispatch_ask(mut st: LauncherState, host: HostHandle, sid: str, prompt: str, files: Vec<ChatAttachment>) needs { Http, Notify } {
     app_ai_cancel_paste(mut st, host)
     if st.is_live() {
+        if st.chat.session_created {
+            app_chat_flush_queued_model(mut st, host, 0)
+        } else if std.mem.take(mut st.chat.queued_model) is .Some(qm) {
+            st.chat.model = .Some(qm)
+            st.chat.pending_model_title = ""
+        }
         let dir: str = ContextAttachment.workspace_dir(st.chat.ctx, st_user_home(st))
         st.chat.configured_model = st.overrides.ai_model.clone()
         let model = if ChatState.is_adopted(st.chat) { "" } else { ChatState.active_model(st.chat) }
@@ -296,7 +306,7 @@ priv fn app_chat_dispatch_ask(mut st: LauncherState, host: HostHandle, sid: str,
     }
 }
 
-priv fn app_chat_submit(mut st: LauncherState, host: HostHandle, prompt: str, now_ns: u64) needs { Http, Store } {
+priv fn app_chat_submit(mut st: LauncherState, host: HostHandle, prompt: str, now_ns: u64) needs { Http, Store, Notify } {
     if !st.overrides.opencode_enabled { app_set_toast(mut st, OC_DISABLED_TOAST, now_ns); return () }
     let trimmed: str = std.text.trim(prompt)
     if trimmed.len() > 0 || st.chat.attachments.len() > 0 {
@@ -316,7 +326,9 @@ priv fn app_chat_submit(mut st: LauncherState, host: HostHandle, prompt: str, no
         } else {
             app_chat_stop(mut st, host, now_ns)
         }
-        let sent: str = ChatState.begin_turn(mut st.chat, trimmed, now_ns)
+        let pending_quote = std.mem.replace(mut st.chat.quote, ChatPendingQuote {})
+        let expanded = chat_expand_pending_quote(pending_quote, trimmed)
+        let sent: str = ChatState.begin_turn(mut st.chat, expanded, now_ns)
         ChatState.follow_at(mut st.chat, chat_viewport_h(st.chat), now_ns, !st.headless && !st.panel.reduced_motion)
         let sid: str = ChatState.session_id(st.chat)
         if adopted {
@@ -335,6 +347,12 @@ priv fn app_chat_submit(mut st: LauncherState, host: HostHandle, prompt: str, no
 priv fn app_chat_stop(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http } {
     if ChatState.is_live(st.chat) {
         let sid = ChatState.session_id(st.chat)
+        if ChatState.is_adopted(st.chat) && st.is_live() {
+            app_interrupt_oc_session_ex(mut st, host, sid, "session", true, now_ns)
+            st.chat.defer_stop_toast = true
+            st.dirty = true
+            return ()
+        }
         app_oc_interrupt(mut st, host, sid)
         if ChatState.is_adopted(st.chat) {
             st.chat.adopted_status = OcStatus.Idle
@@ -345,7 +363,14 @@ priv fn app_chat_stop(mut st: LauncherState, host: HostHandle, now_ns: u64) need
     }
 }
 
-priv fn app_chat_retry(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http } {
+/// Stop a live Chat-owned turn on the server, leaving an adopted external session running untouched.
+priv fn app_chat_stop_owned(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http } {
+    if !ChatState.is_adopted(st.chat) {
+        app_chat_stop(mut st, host, now_ns)
+    }
+}
+
+priv fn app_chat_retry(mut st: LauncherState, host: HostHandle, now_ns: u64) needs { Http, Notify } {
     if !st.overrides.opencode_enabled { app_set_toast(mut st, OC_DISABLED_TOAST, now_ns); return () }
     if ChatState.retry_last_turn(mut st.chat, now_ns) is .Some(prompt) {
         ChatState.follow_at(mut st.chat, chat_viewport_h(st.chat), now_ns, !st.headless && !st.panel.reduced_motion)
@@ -553,29 +578,38 @@ priv fn app_reply_oc_permission(
 }
 
 /// Apply a confirmed session interrupt locally and show the outcome toast.
-priv fn app_finish_oc_interrupt(mut st: LauncherState, sid: str, label: str, now_ns: u64) {
+priv fn app_finish_oc_interrupt(mut st: LauncherState, sid: str, label: str, from_stop: bool, now_ns: u64) {
     if ChatState.session_id(st.chat) == sid {
         ChatState.interrupt(mut st.chat, now_ns)
         if ChatState.is_adopted(st.chat) { st.chat.adopted_status = OcStatus.Idle }
     }
     let _ = oc_sessions_set_status(mut st.live.oc_sessions, sid, OcStatus.Idle)
-    let target = if label.len() > 0 { label.clone() } else { "session" }
-    app_set_toast(mut st, "Interrupted $target", now_ns)
+    st.chat.defer_stop_toast = false
+    if from_stop {
+        app_set_toast(mut st, "Stopped", now_ns)
+    } else {
+        let target = if label.len() > 0 { label.clone() } else { "session" }
+        app_set_toast(mut st, "Interrupted $target", now_ns)
+    }
     st.dirty = true
 }
 
 /// Interrupt an OpenCode session on explicit user action, waiting for the server in live runs.
 priv fn app_interrupt_oc_session(mut st: LauncherState, host: HostHandle, sid: str, label: str, now_ns: u64) needs { Http } {
+    app_interrupt_oc_session_ex(mut st, host, sid, label, false, now_ns)
+}
+
+priv fn app_interrupt_oc_session_ex(mut st: LauncherState, host: HostHandle, sid: str, label: str, from_stop: bool, now_ns: u64) needs { Http } {
     if sid.len() == 0 { return () }
     if !st.is_live() {
-        app_finish_oc_interrupt(mut st, sid, label, now_ns)
+        app_finish_oc_interrupt(mut st, sid, label, from_stop, now_ns)
         return ()
     }
     let sent = if host.raw == 0 || !app_oc_can_send(st) {
         false
     } else {
         let env = app_oc_env_for(st)
-        let effs = oc_net_interrupt_session(mut st.live.http.oc, sid, label, env)
+        let effs = oc_net_interrupt_session(mut st.live.http.oc, sid, label, from_stop, env)
         effs.len() > 0 && app_oc_run_effects(mut st.live.http, host, move effs)
     }
     if !sent {
@@ -660,6 +694,8 @@ priv fn app_chat_check_idle_reset(mut st: LauncherState, host: HostHandle, now_n
 
 priv fn app_exec_chat_action(mut st: LauncherState, host: HostHandle, act_kind: RowActionKind, now_ns: u64) needs { AppServices, std.sys.Clock } {
     match act_kind {
+        RowActionKind.ChatCopySelection => app_chat_copy_selection(mut st, host, now_ns)
+        RowActionKind.ChatQuoteSelection => app_chat_quote_selection(mut st, host)
         RowActionKind.ChatPasteAnswer => app_chat_paste_back(mut st, host, now_ns)
         RowActionKind.ChatCopyAnswer => app_chat_copy_or_attach(mut st, host, now_ns)
         RowActionKind.ChatOpenInOpenCode | RowActionKind.OcOpenInOpenCode => app_chat_graduate(mut st, host)

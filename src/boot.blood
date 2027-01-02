@@ -401,6 +401,7 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         missed_toast = timers_notify_missed(mut st.live.timers, host, st.run_mode(), boot_now_s, st.rt.tz_offset_s, st.rt.locale)
         if missed_toast.len() > 0 { let _ = timers_save_to_disk(st.home, st.live.timers) }
         app_tr_load_prefs(mut st)
+        st.live.translator.apple_available = host_translate_available()
         if !options.synthetic_catalog {
             st.live.audio.ignored = load_audio_ignored_store(st.home)
             if st.live.audio.ignored.read_failed { app_log(mut st.logs, "switchblade: could not read audio-ignored.tsv; leaving file untouched") }
@@ -470,8 +471,8 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
         app_sync_snippet_expander(st, host)
         app_hyperkey_boot(mut st, host)
         if st.overrides.cmd_tab_switcher {
-            let _ = host_set_cmd_tab_switcher(host, true)
-            let _ = host_windows_request(host)
+            let _ = host_set_cmd_tab_switcher(host, true, st.overrides.cmd_grave_switcher)
+            windows_prewarm(mut st.live.windows, host)
         }
         if st.overrides.show_dock_icon {
             host_set_dock_icon_visible(host, true)
@@ -537,8 +538,8 @@ pub fn app_boot(host: HostHandle, args: Vec<str>, options: CliOptions, reuse_hos
                     st.panel.settings.page = proof_settings_page(options.proof_settings_page)
                 }
             }
-            if st.panel.settings.page is SettingsPage.Hyperkey { config: cfg, sel, note, status, .. } {
-                let page = SettingsPage.Hyperkey { config: cfg, sel, note: note.clone(), platform: st.platform, status }
+            if st.panel.settings.page is SettingsPage.Hyperkey { config: cfg, sel, status, needs_ax, picking_key, key_sel, .. } {
+                let page = SettingsPage.Hyperkey { config: cfg, sel, platform: st.platform, status, needs_ax, picking_key, key_sel }
                 st.panel.settings.page = page
             }
             if options.proof_settings_page == "extensions-off" { app_settings_select_ext(mut st, "ext:cleanshot/scrolling-capture") }

@@ -1,16 +1,18 @@
 // Linux image/thumbnail decoder, LRU cache, and optional headless wgpu ImageInst render tests.
 // CPU-only:
 //   clang -std=c11 -O2 -Wall -Wextra -Werror -Ilibs/gui2/linux -Ilibs/ui/mac -Ilibs/switchblade_host/mac \
-//     $(pkg-config --cflags cairo) tests/image_linux_test.c libs/gui2/linux/image_linux.c \
-//     $(pkg-config --libs cairo) -lpthread -ldl -lm -o .build/image_linux_test && .build/image_linux_test
+//     $(pkg-config --cflags cairo libpng) tests/image_linux_test.c libs/gui2/linux/image_linux.c \
+//     libs/switchblade_host/mac/clip_blob_mem.c $(pkg-config --libs cairo libpng) -lpthread -ldl -lm \
+//     -o .build/image_linux_test && .build/image_linux_test
 // With headless wgpu (requires libgui2linux.a, libwgpu_native.a, and a Vulkan ICD such as lavapipe):
 //   clang -std=c11 -O2 -Wall -Wextra -Werror -DSB_TEST_WGPU \
-//     -Ilibs/gui2/linux -Ilibs/ui/mac -Ilibs/switchblade_host/mac $(pkg-config --cflags cairo) \
+//     -Ilibs/gui2/linux -Ilibs/ui/mac -Ilibs/switchblade_host/mac $(pkg-config --cflags cairo libpng) \
 //     tests/image_linux_test.c libs/ui/.build/linux/libgui2linux.a libs/ui/.build/linux/libwgpu_native.a \
 //     $(pkg-config --libs freetype2 harfbuzz fontconfig libpng cairo wayland-client xkbcommon xcb) \
 //     -lpthread -ldl -lm -o .build/image_linux_wgpu_test && .build/image_linux_wgpu_test
 #define _GNU_SOURCE
 #include "image_linux.h"
+#include "image_linux_png.h"
 #include "malloc_linux.h"
 #include "switchblade_abi.h"
 
@@ -547,7 +549,7 @@ static void test_wgpu_render(const char *dir) {
     insts[3].tint = (blood_f16x4){ (_Float16)0.5f, (_Float16)0.5f, (_Float16)0.5f, (_Float16)0.5f };
     insts[3].image = id_red;
 
-    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, insts, 4, &rclip, 1, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, insts, 4, &rclip, 1, false) > 0u);
     uint8_t *bgra = (uint8_t *)calloc(128u * 128u * 4u, 1u);
     CHECK(bgra && gui2_linux_gpu_read_pixels(g, bgra, 128u * 128u * 4u) == 128u * 128u * 4u);
 
@@ -578,20 +580,20 @@ static void test_wgpu_render(const char *dir) {
     ti.uv = (blood_f32x4){ 0.0f, 0.0f, 1.0f, 1.0f };
     ti.tint = (blood_f16x4){ (_Float16)1.0f, (_Float16)1.0f, (_Float16)1.0f, (_Float16)1.0f };
     ti.image = (uint32_t)(ht & 0xFFFFFFFFu);
-    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &ti, 1, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &ti, 1, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, 128u * 128u * 4u) == 128u * 128u * 4u);
     const uint8_t *p_grn = bgra + (64u * 128u + 64u) * 4u;
     CHECK(p_grn[1] >= 250u && p_grn[0] <= 5u && p_grn[2] <= 5u && p_grn[3] >= 250u);
 
     gui2_linux_gpu_release_hidden(g);
-    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &ti, 1, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &ti, 1, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, 128u * 128u * 4u) == 128u * 128u * 4u);
     CHECK(bgra[(64u * 128u + 64u) * 4u + 3u] == 0u); // freed thumb slot draws nothing
 
     ht = gui2_linux_gpu_resolve_thumb(g, 1u, SWITCHBLADE_THUMB_PREVIEW, (const uint8_t *)pg, strlen(pg), 64u * 16u, 64u * 16u, 0u, 2.0f);
     CHECK((ht & 0xFFFFFFFFu) != 0u);
     ti.image = (uint32_t)(ht & 0xFFFFFFFFu);
-    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &ti, 1, NULL, 0, false) > 0u);
+    CHECK(gui2_linux_gpu_render(g, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, &ti, 1, NULL, 0, false) > 0u);
     CHECK(gui2_linux_gpu_read_pixels(g, bgra, 128u * 128u * 4u) == 128u * 128u * 4u);
     CHECK(bgra[(64u * 128u + 64u) * 4u + 1u] >= 250u);
 
@@ -601,6 +603,184 @@ static void test_wgpu_render(const char *dir) {
 }
 #endif
 
+enum { PNG_PAT_GRAD = 0, PNG_PAT_FRINGE, PNG_PAT_STRIPES, PNG_PAT_PAL_TRNS, PNG_PAT_SOLID };
+
+static void write_png_pat(const char *path, uint32_t w, uint32_t h,
+                          int depth, int ctype, int interlace, int pat) {
+    FILE *fp = fopen(path, "wb");
+    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    png_infop info = png ? png_create_info_struct(png) : NULL;
+    CHECK(fp && png && info && setjmp(png_jmpbuf(png)) == 0);
+    png_init_io(png, fp);
+    png_set_IHDR(png, info, w, h, depth, ctype, interlace,
+                 PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+    if (ctype == PNG_COLOR_TYPE_PALETTE) {
+        png_color pal[3] = { { 0, 200, 0 }, { 0, 0, 255 }, { 240, 80, 40 } };
+        png_byte trns[3] = { 255, 0, 128 };
+        png_set_PLTE(png, info, pal, 3);
+        png_set_tRNS(png, info, trns, 3, NULL);
+    }
+    png_write_info(png, info);
+    if (depth < 8) png_set_packing(png);
+    uint8_t *row = (uint8_t *)calloc((size_t)w * 8u, 1u);
+    CHECK(row != NULL);
+    int passes = (interlace == PNG_INTERLACE_ADAM7) ? png_set_interlace_handling(png) : 1;
+    for (int pass = 0; pass < passes; pass++) {
+        for (uint32_t y = 0; y < h; y++) {
+            uint8_t gy = (uint8_t)((y * 255u) / (h - 1u));
+            for (uint32_t x = 0; x < w; x++) {
+                uint8_t gx = (uint8_t)((x * 255u) / (w - 1u));
+                if (ctype == PNG_COLOR_TYPE_RGB && depth == 8) {
+                    uint8_t r = gx, g = gy, b = 120u;
+                    if (pat == PNG_PAT_STRIPES) {
+                        r = x < 500u ? 255u : 0u; g = (x >= 500u && x < 1100u) ? 255u : 0u; b = x >= 1100u ? 255u : 0u;
+                    } else if (pat == PNG_PAT_SOLID) { r = 40u; g = 120u; b = 200u; }
+                    row[x * 3u] = r; row[x * 3u + 1u] = g; row[x * 3u + 2u] = b;
+                } else if (ctype == PNG_COLOR_TYPE_RGB && depth == 16) {
+                    row[x * 6u] = row[x * 6u + 1u] = gx;
+                    row[x * 6u + 2u] = row[x * 6u + 3u] = gy;
+                    row[x * 6u + 4u] = row[x * 6u + 5u] = 90u;
+                } else if (ctype == PNG_COLOR_TYPE_RGBA) {
+                    // Alternate opaque white with transparent red/black to catch fringe/bleed.
+                    bool on = ((x + y) & 1u) == 0u;
+                    row[x * 4u] = (on || (x & 2u)) ? 255u : 0u;
+                    row[x * 4u + 1u] = row[x * 4u + 2u] = row[x * 4u + 3u] = on ? 255u : 0u;
+                } else if (ctype == PNG_COLOR_TYPE_PALETTE) {
+                    row[x] = (x < w / 2u) ? (uint8_t)(x & 1u) : 2u;
+                } else if (ctype == PNG_COLOR_TYPE_GRAY) {
+                    row[x] = (depth == 4) ? (uint8_t)(gx >> 4) : gx;
+                } else {
+                    row[x * 2u] = gx; row[x * 2u + 1u] = (uint8_t)(64u + (gy >> 1));
+                }
+            }
+            png_write_row(png, row);
+        }
+    }
+    png_write_end(png, NULL); free(row); png_destroy_write_struct(&png, &info); CHECK(fclose(fp) == 0);
+}
+
+static uint8_t *slurp_file(const char *path, size_t *out_len) {
+    FILE *fp = fopen(path, "rb");
+    CHECK(fp && fseek(fp, 0, SEEK_END) == 0);
+    long sz = ftell(fp);
+    uint8_t *buf = sz > 0 ? (uint8_t *)malloc((size_t)sz) : NULL;
+    CHECK(buf && fseek(fp, 0, SEEK_SET) == 0 && fread(buf, 1, (size_t)sz, fp) == (size_t)sz && fclose(fp) == 0);
+    *out_len = (size_t)sz;
+    return buf;
+}
+
+// Compare interior of a decoded PREVIEW against Cairo's full-resolution decode + CAIRO_FILTER_GOOD.
+static void check_matches_cairo_preview(const char *tag, const char *path, uint16_t sw, uint16_t sh, int max_tol) {
+    uint16_t ow = 0, oh = 0;
+    uint8_t *got = sb_image_decode_thumb_rgba(
+        SWITCHBLADE_THUMB_PREVIEW, (const uint8_t *)path, strlen(path), sw, sh, 16, 1.0f, &ow, &oh);
+    CHECK(got && ow > 32 && oh > 32);
+    cairo_surface_t *src = cairo_image_surface_create_from_png(path);
+    cairo_surface_t *dst = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, ow, oh);
+    CHECK(cairo_surface_status(src) == CAIRO_STATUS_SUCCESS && cairo_surface_status(dst) == CAIRO_STATUS_SUCCESS);
+    cairo_t *cr = cairo_create(dst);
+    cairo_scale(cr, (double)ow / cairo_image_surface_get_width(src), (double)oh / cairo_image_surface_get_height(src));
+    cairo_set_source_surface(cr, src, 0.0, 0.0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+    cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(dst);
+    const uint8_t *ref = cairo_image_surface_get_data(dst);
+    int stride = cairo_image_surface_get_stride(dst);
+    for (uint32_t y = 12; y + 12 < oh; y++) {
+        for (uint32_t x = 12; x + 12 < ow; x++) {
+            uint32_t p;
+            memcpy(&p, ref + (size_t)y * (size_t)stride + (size_t)x * 4u, 4u);
+            uint32_t a = p >> 24, r = (p >> 16) & 255u, g = (p >> 8) & 255u, b = p & 255u;
+            const uint8_t *gp = got + ((size_t)y * ow + x) * 4u;
+            // Compare in premultiplied space so 1-LSB rounding isn't amplified by 255/a.
+            int gr = (int)((gp[0] * gp[3] + 127u) / 255u), gg = (int)((gp[1] * gp[3] + 127u) / 255u);
+            int gb = (int)((gp[2] * gp[3] + 127u) / 255u);
+            if (abs(gr - (int)r) > max_tol || abs(gg - (int)g) > max_tol ||
+                abs(gb - (int)b) > max_tol || abs((int)gp[3] - (int)a) > max_tol) {
+                fprintf(stderr, "FAIL %s (%u,%u) got=(%d,%d,%d,%u) ref=(%u,%u,%u,%u)\n",
+                        tag, x, y, gr, gg, gb, gp[3], r, g, b, a);
+                exit(1);
+            }
+        }
+    }
+    cairo_surface_destroy(dst); cairo_surface_destroy(src); free(got);
+}
+
+static void test_png_stream(const char *dir) {
+    char p[512], p_bad[512];
+    snprintf(p, sizeof(p), "%s/stream.png", dir);
+    snprintf(p_bad, sizeof(p_bad), "%s/trunc.png", dir);
+
+    // 1. RGB 8-bit (exact & odd remainder dims), truncated mid-IDAT, and lw/lh preservation.
+    write_png_pat(p, 1024, 768, 8, PNG_COLOR_TYPE_RGB, PNG_INTERLACE_NONE, PNG_PAT_GRAD);
+    size_t blen = 0;
+    uint8_t *buf = slurp_file(p, &blen);
+    cairo_surface_t *red = sb_png_decode_streamed(buf, blen, 1024, 768, 4);
+    CHECK(red && cairo_image_surface_get_width(red) == 256 && cairo_image_surface_get_height(red) == 192);
+    cairo_surface_destroy(red);
+    write_bytes(p_bad, buf, blen / 2u);
+    CHECK(sb_png_decode_streamed(buf, blen / 2u, 1024, 768, 4) == NULL);
+    free(buf);
+    uint16_t ow = 0, oh = 0;
+    CHECK(!sb_image_decode_thumb_rgba(SWITCHBLADE_THUMB_MINI, (const uint8_t *)p_bad, strlen(p_bad), 64, 64, 0, 1.0f, &ow, &oh));
+    check_matches_cairo_preview("rgb8", p, 276, 212, 3);
+
+    write_png_pat(p, 1027, 771, 8, PNG_COLOR_TYPE_RGB, PNG_INTERLACE_NONE, PNG_PAT_GRAD);
+    check_matches_cairo_preview("rgb8-odd", p, 276, 212, 4);
+    MockGpu mg = { 0 };
+    SbThumbOps ops = { .ctx = &mg, .upload = mock_upload, .release = mock_release, .wake = mock_wake };
+    SbThumbCache *tc = sb_thumb_create(&ops, true, SB_THUMB_MAX_BYTES);
+    CHECK(tc && handle_is(resolve_preview(tc, p, 276, 212, 1.0f), 1027, 771) && mg.last_w < 300u && mg.last_h < 200u);
+    (void)sb_thumb_evict(tc, (const uint8_t *)p, strlen(p));
+    write_png_pat(p, 3840, 2160, 8, PNG_COLOR_TYPE_RGB, PNG_INTERLACE_NONE, PNG_PAT_SOLID);
+    CHECK(handle_is(resolve_preview(tc, p, 385, 192, 1.0f), 1536, 864) && mg.last_w == 305u && mg.last_h == 172u);
+    CHECK(handle_is(resolve_preview(tc, p, 385, 192, 2.0f), 1536, 864) && mg.last_w == 610u && mg.last_h == 344u);
+    sb_thumb_destroy(tc);
+
+    // 2. 16-bit RGB, gray 8/4-bit, gray+alpha, and interlaced fallback.
+    static const struct { const char *tag; int d, ct, tol; } cases[] = {
+        { "rgb16", 16, PNG_COLOR_TYPE_RGB, 3 }, { "gray8", 8, PNG_COLOR_TYPE_GRAY, 3 },
+        { "gray4", 4, PNG_COLOR_TYPE_GRAY, 3 }, { "ga8", 8, PNG_COLOR_TYPE_GRAY_ALPHA, 3 },
+    };
+    for (size_t i = 0; i < 4; i++) {
+        write_png_pat(p, 640, 640, cases[i].d, cases[i].ct, PNG_INTERLACE_NONE, PNG_PAT_GRAD);
+        check_matches_cairo_preview(cases[i].tag, p, 180, 180, cases[i].tol);
+    }
+    write_png_pat(p, 640, 640, 8, PNG_COLOR_TYPE_RGB, PNG_INTERLACE_ADAM7, PNG_PAT_GRAD);
+    buf = slurp_file(p, &blen);
+    CHECK(sb_png_decode_streamed(buf, blen, 640, 640, 4) == NULL);
+    free(buf);
+    check_matches_cairo_preview("adam7", p, 180, 180, 0);
+
+    // 3. RGBA transparent-edge premultiplied averaging and palette + tRNS (no fringe/bleed).
+    write_png_pat(p, 640, 640, 8, PNG_COLOR_TYPE_RGBA, PNG_INTERLACE_NONE, PNG_PAT_FRINGE);
+    uint8_t *px = sb_image_decode_thumb_rgba(SWITCHBLADE_THUMB_PREVIEW, (const uint8_t *)p, strlen(p), 180, 180, 16, 1.0f, &ow, &oh);
+    const uint8_t *mid = px ? px + (80u * 160u + 80u) * 4u : NULL;
+    CHECK(px && ow == 160 && oh == 160 && mid[0] >= 253u && mid[1] >= 253u && mid[2] >= 253u && abs((int)mid[3] - 128) <= 2);
+    free(px);
+
+    write_png_pat(p, 640, 640, 8, PNG_COLOR_TYPE_PALETTE, PNG_INTERLACE_NONE, PNG_PAT_PAL_TRNS);
+    px = sb_image_decode_thumb_rgba(SWITCHBLADE_THUMB_PREVIEW, (const uint8_t *)p, strlen(p), 180, 180, 16, 1.0f, &ow, &oh);
+    CHECK(px && ow == 160 && oh == 160);
+    const uint8_t *pl = px + (80u * 160u + 40u) * 4u, *pr = px + (80u * 160u + 120u) * 4u;
+    CHECK(pl[0] == 0u && abs((int)pl[1] - 200) <= 2 && pl[2] == 0u && abs((int)pl[3] - 128) <= 2);
+    CHECK(abs((int)pr[0] - 240) <= 2 && abs((int)pr[1] - 80) <= 2 && abs((int)pr[2] - 40) <= 2 && abs((int)pr[3] - 128) <= 2);
+    free(px);
+
+    // 4. MINI cover-crop on wide 1600x600 keeps only the center 600x600 green band.
+    write_png_pat(p, 1600, 600, 8, PNG_COLOR_TYPE_RGB, PNG_INTERLACE_NONE, PNG_PAT_STRIPES);
+    px = sb_image_decode_thumb_rgba(SWITCHBLADE_THUMB_MINI, (const uint8_t *)p, strlen(p), 64, 64, 0, 1.0f, &ow, &oh);
+    CHECK(px && ow == 64 && oh == 64);
+    for (uint32_t x = 12; x <= 52; x += 20) {
+        const uint8_t *c = px + (32u * 64u + x) * 4u;
+        CHECK(c[0] <= 2u && c[1] >= 253u && c[2] <= 2u && c[3] == 255u);
+    }
+    free(px);
+    unlink(p); unlink(p_bad);
+}
+
 int main(void) {
     char tmpl[] = "/tmp/sb-img-test-XXXXXX";
     char *dir = mkdtemp(tmpl);
@@ -609,6 +789,7 @@ int main(void) {
     test_decode_and_guards(dir);
     test_cache_lru_and_async(dir);
     test_preview_sizing(dir);
+    test_png_stream(dir);
     test_jpeg_preview(dir);
 #ifdef SB_TEST_WGPU
     test_wgpu_render(dir);

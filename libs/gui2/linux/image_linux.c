@@ -7,6 +7,7 @@
 
 #include "image_linux.h"
 #include "image_linux_pixbuf.h"
+#include "image_linux_png.h"
 #include "switchblade_abi.h"
 #include "clip_blob_mem.h"
 
@@ -96,20 +97,6 @@ static uint8_t *read_regular_file_capped(const uint8_t *spec, size_t spec_len, s
     return buf;
 }
 
-typedef struct {
-    const uint8_t *data;
-    size_t         len;
-    size_t         pos;
-} MemRead;
-
-static cairo_status_t mem_png_read(void *closure, unsigned char *out, unsigned int length) {
-    MemRead *r = (MemRead *)closure;
-    if ((size_t)length > r->len - r->pos) return CAIRO_STATUS_READ_ERROR;
-    memcpy(out, r->data + r->pos, (size_t)length);
-    r->pos += (size_t)length;
-    return CAIRO_STATUS_SUCCESS;
-}
-
 static bool is_png_bytes(const uint8_t *data, size_t len) {
     static const uint8_t sig[8] = { 0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au };
     return len >= 8u && memcmp(data, sig, sizeof(sig)) == 0;
@@ -120,31 +107,6 @@ static bool is_pixbuf_raster_bytes(const uint8_t *data, size_t len) {
     if (len >= 12u && memcmp(data, "RIFF", 4u) == 0 && memcmp(data + 8u, "WEBP", 4u) == 0) return true;
     if (len >= 6u && (memcmp(data, "GIF87a", 6u) == 0 || memcmp(data, "GIF89a", 6u) == 0)) return true;
     return false;
-}
-
-static cairo_surface_t *decode_png_surface(const uint8_t *data, size_t len) {
-    if (len < 33u || memcmp(data + 12u, "IHDR", 4u) != 0) return NULL;
-    uint32_t ihdr_len = ((uint32_t)data[8] << 24) | ((uint32_t)data[9] << 16) |
-                        ((uint32_t)data[10] << 8) | (uint32_t)data[11];
-    uint32_t w = ((uint32_t)data[16] << 24) | ((uint32_t)data[17] << 16) |
-                 ((uint32_t)data[18] << 8) | (uint32_t)data[19];
-    uint32_t h = ((uint32_t)data[20] << 24) | ((uint32_t)data[21] << 16) |
-                 ((uint32_t)data[22] << 8) | (uint32_t)data[23];
-    if (ihdr_len != 13u || !sb_image_dims_ok((int64_t)w, (int64_t)h)) return NULL;
-
-    MemRead rr = { .data = data, .len = len, .pos = 0u };
-    cairo_surface_t *src = cairo_image_surface_create_from_png_stream(mem_png_read, &rr);
-    if (!src || cairo_surface_status(src) != CAIRO_STATUS_SUCCESS) {
-        if (src) cairo_surface_destroy(src);
-        return NULL;
-    }
-    int iw = cairo_image_surface_get_width(src);
-    int ih = cairo_image_surface_get_height(src);
-    if (!sb_image_dims_ok(iw, ih)) {
-        cairo_surface_destroy(src);
-        return NULL;
-    }
-    return src;
 }
 
 static void cairo_rrect(cairo_t *cr, double x, double y, double w, double h, double r) {
@@ -219,7 +181,8 @@ static uint8_t *decode_thumb(
     cairo_surface_t *src = NULL;
     uint16_t lw = 0u, lh = 0u;
     if (is_png_bytes(file_buf, file_len)) {
-        src = decode_png_surface(file_buf, file_len);
+        src = sb_image_decode_png(file_buf, file_len, max_px, preview ? &stage : NULL,
+                                  req_pw, req_ph, &lw, &lh);
     } else if (is_pixbuf_raster_bytes(file_buf, file_len)) {
         src = sb_image_decode_pixbuf(file_buf, file_len, max_px, preview ? &stage : NULL, &lw, &lh);
     }

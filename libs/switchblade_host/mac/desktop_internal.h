@@ -16,6 +16,7 @@
 #include "switchblade_color.h"
 #include "switchblade_internal.h"
 #include "switchblade_mac_util.h"
+#include "panel_placement_store_mac.h"
 
 #define DESKTOP_INTERNAL __attribute__((visibility("hidden")))
 #define SWITCHBLADE_AX_SEL_CAP 16384u
@@ -49,6 +50,9 @@ typedef struct SwitchbladeDesktop {
     uint32_t           h_pt;
     float              scale;
     NSRect             automatic_frame;
+    SBPanelSavedPlacement saved_placement;
+    bool               placement_loaded;
+    char               placement_path[PATH_MAX];
     _Atomic uint64_t   last_show_ns;
     DesktopPermGuard   perm_guard;
     uint64_t           summon_gen;
@@ -177,6 +181,36 @@ static inline NSRect launcher_card_screen_rect(const SwitchbladeDesktop *d) {
     NSWindow *win = desktop_window(d);
     if (!win) return NSMakeRect(200, 300, 750, 460);
     return win.frame;
+}
+
+static inline NSRect desktop_resolve_panel_frame(
+    SwitchbladeDesktop *d, NSRect screen_frame, NSRect work, CGFloat scale, NSRect current
+) {
+    return panel_placement_store_apply(
+        screen_frame, work, NSMakeSize(d->w_pt, d->h_pt), scale, current,
+        &d->automatic_frame, &d->saved_placement, &d->placement_loaded, d->placement_path
+    );
+}
+
+static inline void desktop_save_panel_placement(
+    SwitchbladeDesktop *d, NSRect frame, NSRect work,
+    bool snap_x, uint8_t snap_y, CGFloat anchor_h
+) {
+    if (!d) return;
+    SBPanelSavedPlacement next = panel_placement_capture(frame, work, snap_x, snap_y, anchor_h);
+    if (!next.valid) return;
+    d->saved_placement = next;
+    d->placement_loaded = true;
+    if (d->placement_path[0] != '\0') {
+        (void)panel_placement_store_save(d->placement_path, &next);
+    }
+}
+
+static inline void desktop_reset_panel_placement(SwitchbladeDesktop *d) {
+    if (!d) return;
+    panel_placement_store_reset(
+        &d->automatic_frame, &d->saved_placement, &d->placement_loaded, d->placement_path
+    );
 }
 
 // ax_access_mac.m

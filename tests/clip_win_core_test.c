@@ -197,10 +197,94 @@ static void test_clip_win_core_secret_and_owner_combinations(void) {
     assert(!eval_formats(kTransient, 4u, false, true, false, true));
 }
 
+static size_t parse_cf_html_offset(const uint8_t *buf, size_t len, const char *label) {
+    size_t llen = strlen(label);
+    for (size_t i = 0u; i + llen + 10u <= len; i++) {
+        if ((i == 0u || buf[i - 1u] == '\n') && memcmp(buf + i, label, llen) == 0) {
+            size_t v = 0u;
+            for (size_t d = 0u; d < 10u; d++) {
+                uint8_t ch = buf[i + llen + d];
+                assert(ch >= '0' && ch <= '9');
+                v = v * 10u + (size_t)(ch - '0');
+            }
+            assert(i + llen + 12u <= len);
+            assert(buf[i + llen + 10u] == '\r' && buf[i + llen + 11u] == '\n');
+            return v;
+        }
+    }
+    assert(false && "missing CF_HTML header field");
+    return 0u;
+}
+
+static void check_cf_html_roundtrip(const char *frag) {
+    size_t flen = strlen(frag);
+    size_t need = sb_win_clip_cf_html_size(flen);
+    assert(need == flen + SB_WIN_CF_HTML_OVERHEAD);
+    uint8_t buf[512];
+    assert(need + 1u <= sizeof(buf));
+    memset(buf, 0xA5, sizeof(buf));
+
+    // Buffer one byte short (no room for trailing NUL) fails closed.
+    assert(sb_win_clip_format_cf_html((const uint8_t *)frag, flen, buf, need) == 0u);
+
+    size_t wrote = sb_win_clip_format_cf_html((const uint8_t *)frag, flen, buf, need + 1u);
+    assert(wrote == need);
+    assert(buf[wrote] == 0u);
+    assert(memcmp(buf, "Version:0.9\r\n", 13u) == 0);
+    assert(sb_win_clip_has_cf_html_header(buf, wrote));
+
+    size_t start_html = parse_cf_html_offset(buf, wrote, "StartHTML:");
+    size_t end_html = parse_cf_html_offset(buf, wrote, "EndHTML:");
+    size_t start_frag = parse_cf_html_offset(buf, wrote, "StartFragment:");
+    size_t end_frag = parse_cf_html_offset(buf, wrote, "EndFragment:");
+
+    assert(start_html == SB_WIN_CF_HTML_HEADER_LEN);
+    assert(end_html == wrote);
+    assert(start_frag == start_html + SB_WIN_CF_HTML_PREFIX_LEN);
+    assert(end_frag == start_frag + flen);
+    assert(memcmp(buf + start_html, "<html><body><!--StartFragment-->", 32u) == 0);
+    assert(memcmp(buf + start_frag, frag, flen) == 0);
+    assert(memcmp(buf + end_frag, "<!--EndFragment--></body></html>", 32u) == 0);
+}
+
+static void test_clip_win_core_cf_html(void) {
+    check_cf_html_roundtrip("<b>bold</b>");
+    // Multi-byte UTF-8: offsets must count bytes, not code points.
+    check_cf_html_roundtrip("<p>caf\xC3\xA9 \xE4\xB8\x96\xE7\x95\x8C</p>");
+
+    // Existing CF_HTML payloads (CRLF or LF, 0.9 or 1.0) are recognized as already wrapped.
+    const char *v10 = "Version:1.0\r\nStartHTML:0000000050\r\n<html></html>";
+    const char *lf = "Version:0.9\nStartFragment:0000000040\n<b>x</b>";
+    assert(sb_win_clip_has_cf_html_header((const uint8_t *)v10, strlen(v10)));
+    assert(sb_win_clip_has_cf_html_header((const uint8_t *)lf, strlen(lf)));
+
+    // Bare HTML and literal "Version:" text without CF_HTML offset fields are not skipped.
+    const char *bare = "<b>bold</b>";
+    const char *plain_ver = "Version: 2.0 <b>release</b>\nStartHTML:1";
+    assert(!sb_win_clip_has_cf_html_header((const uint8_t *)bare, strlen(bare)));
+    assert(!sb_win_clip_has_cf_html_header((const uint8_t *)plain_ver, strlen(plain_ver)));
+    assert(!sb_win_clip_has_cf_html_header((const uint8_t *)"Version", 7u));
+    assert(!sb_win_clip_has_cf_html_header((const uint8_t *)"", 0u));
+    assert(!sb_win_clip_has_cf_html_header(NULL, 0u));
+
+    // Invalid / overflow sizes fail closed.
+    uint8_t out[256];
+    assert(sb_win_clip_cf_html_size(0u) == 0u);
+    assert(sb_win_clip_cf_html_size(SIZE_MAX) == 0u);
+    assert(sb_win_clip_cf_html_size(SIZE_MAX - SB_WIN_CF_HTML_OVERHEAD) == 0u);
+    if (SIZE_MAX > SB_WIN_CF_HTML_MAX_OFFSET) {
+        assert(sb_win_clip_cf_html_size((size_t)SB_WIN_CF_HTML_MAX_OFFSET) == 0u);
+    }
+    assert(sb_win_clip_format_cf_html(NULL, 4u, out, sizeof(out)) == 0u);
+    assert(sb_win_clip_format_cf_html((const uint8_t *)"<b>", 3u, NULL, sizeof(out)) == 0u);
+    assert(sb_win_clip_format_cf_html((const uint8_t *)"", 0u, out, sizeof(out)) == 0u);
+}
+
 static void run_clip_win_core_tests(void) {
     test_clip_win_core_format_classifiers();
     test_clip_win_core_transient_and_history_policy();
     test_clip_win_core_secret_and_owner_combinations();
+    test_clip_win_core_cf_html();
 }
 
 #ifndef SB_CLIP_WIN_CORE_TEST_EMBED

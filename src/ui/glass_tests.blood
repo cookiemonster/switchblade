@@ -264,6 +264,29 @@ test "glass config maps losslessly through GlassKnobs across 10-bit preset IDs" 
     assert GlassConfig.encode_tsv(top_back) == GlassConfig.encode_tsv(solid)
 }
 
+test "pure black glass fill and rim round-trip through GlassKnobs while zero stays unset" {
+    let black = GlassConfig {
+        preset: GlassPreset.Custom,
+        fill_r: 0, fill_g: 0, fill_b: 0,
+        rim_r: 0, rim_g: 0, rim_b: 0,
+    }
+    let bk = GlassConfig.to_knobs(black)
+    assert bk.fill_rgb == GLASS_KNOBS_RGB_SET_BIT && bk.rim_rgb == GLASS_KNOBS_RGB_SET_BIT
+    let back = GlassConfig.from_knobs(bk)
+    assert back.fill_r == 0 && back.fill_g == 0 && back.fill_b == 0
+    assert back.rim_r == 0 && back.rim_g == 0 && back.rim_b == 0
+    assert to_ui_glass_knobs(bk, PANEL_RADIUS, false).tint_rgb == 0
+
+    let near = GlassConfig { preset: GlassPreset.Custom, fill_r: 1, fill_g: 1, fill_b: 1, rim_r: 1, rim_g: 1, rim_b: 1 }
+    let near_back = GlassConfig.from_knobs(GlassConfig.to_knobs(near))
+    assert near_back.fill_r == 1 && near_back.fill_g == 1 && near_back.fill_b == 1
+    assert near_back.rim_r == 1 && near_back.rim_g == 1 && near_back.rim_b == 1
+
+    let unset = GlassConfig.from_knobs(switchblade_host.SwitchbladeGlassKnobs.zero())
+    assert unset.fill_r == 14 && unset.fill_g == 14 && unset.fill_b == 14
+    assert unset.rim_r == 242 && unset.rim_g == 242 && unset.rim_b == 242
+}
+
 test "glass config tsv round-trips built-ins and custom slots and detects light custom fills" {
     for theme: Theme in GT_THEMES {
         for id: u64 in 1..GLASS_BUILTIN_ID_MAX + 1 {
@@ -380,6 +403,42 @@ test "Windows backdrop cycles, survives the glass TSV, and rides the unused pres
     // The macOS/Linux decoder ignores the Windows bits rather than seeing a different preset ID.
     assert (knobs.preset_id & GLASS_KNOBS_PRESET_MASK) == glass_preset_id(GlassPreset.Obsidian).to_u32()
     assert std.text.contains(GlassConfig.copy_summary(g, glass_preset_name(g.preset)), "backdrop=Acrylic")
+}
+
+test "explicit surface alpha rides preset_id bit 11 disjoint from preset, light, and Windows backdrop bits" {
+    let backdrop_mask: u32 = 7 << 14
+    assert GLASS_KNOBS_SURFACE_ALPHA_BIT == 0x800
+    assert (GLASS_KNOBS_SURFACE_ALPHA_BIT & GLASS_KNOBS_PRESET_MASK) == 0
+    assert (GLASS_KNOBS_SURFACE_ALPHA_BIT & GLASS_KNOBS_LIGHT_BIT) == 0
+    assert (GLASS_KNOBS_SURFACE_ALPHA_BIT & backdrop_mask) == 0
+
+    let slots = GlassSlots.new()
+    slots.theme = Theme.Light
+    let plain = GlassConfig { preset: GlassPreset.Saved { id: 1023 }, backdrop: GlassBackdrop.Tabbed }
+    let k_plain = GlassConfig.to_knobs_for(plain, slots)
+    assert (k_plain.preset_id & GLASS_KNOBS_SURFACE_ALPHA_BIT) == 0
+    assert (k_plain.preset_id & GLASS_KNOBS_PRESET_MASK) == 1023
+    assert (k_plain.preset_id & GLASS_KNOBS_LIGHT_BIT) != 0
+    assert ((k_plain.preset_id >> 14) & 7) == glass_backdrop_id(GlassBackdrop.Tabbed)
+
+    let flagged = GlassConfig { explicit_surface_alpha: true, ..plain }
+    let k_flag = GlassConfig.to_knobs_for(flagged, slots)
+    assert (k_flag.preset_id & GLASS_KNOBS_SURFACE_ALPHA_BIT) != 0
+    assert (k_flag.preset_id & GLASS_KNOBS_PRESET_MASK) == 1023
+    assert (k_flag.preset_id & GLASS_KNOBS_LIGHT_BIT) != 0
+    assert ((k_flag.preset_id >> 14) & 7) == glass_backdrop_id(GlassBackdrop.Tabbed)
+
+    // Reading knobs back preserves preset and backdrop without baking transient theme.toml state.
+    let back = GlassConfig.from_knobs(k_flag)
+    assert glass_preset_id(back.preset) == 1023
+    assert back.backdrop is GlassBackdrop.Tabbed
+    assert !back.explicit_surface_alpha
+    assert GlassConfig.encode_tsv(flagged) == GlassConfig.encode_tsv(plain)
+
+    provide { std.sys.Host } {
+        let hdr: str = std.sys.Fs.read_text("libs/gui2/linux/gui2_linux.h")?
+        assert hdr.contains("#define GUI2_GLASS_KNOBS_SURFACE_ALPHA_BIT 0x800u")
+    }
 }
 
 test "the Glass Studio preset grid lists every built-in with the ID and the Dark and Light dots this build defines" {

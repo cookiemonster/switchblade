@@ -827,13 +827,21 @@ static void clip_put_rich_locked(uint64_t fmt, const uint8_t *data, uint64_t len
     if (!data || !len || len > CLIP_RICH_CAP || memchr(data, 0, (size_t)len)) return;
     UINT type = clip_rich_format(fmt);
     if (!type) return;
-    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, (size_t)len + 1);
+    bool wrap_html = (fmt == 1u) && !sb_win_clip_has_cf_html_header(data, (size_t)len);
+    size_t out_len = wrap_html ? sb_win_clip_cf_html_size((size_t)len) : (size_t)len;
+    if (out_len == 0u) return;
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, out_len + 1u);
     if (!h) return;
     void *p = GlobalLock(h);
     if (p) {
-        memcpy(p, data, (size_t)len);
+        bool ok = true;
+        if (wrap_html) {
+            ok = sb_win_clip_format_cf_html(data, (size_t)len, (uint8_t *)p, out_len + 1u) == out_len;
+        } else {
+            memcpy(p, data, (size_t)len);
+        }
         GlobalUnlock(h);
-        if (SetClipboardData(type, h)) return;
+        if (ok && SetClipboardData(type, h)) return;
     }
     GlobalFree(h);
 }

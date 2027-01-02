@@ -262,3 +262,41 @@ test "turning off Link Previews cancels in-flight link-preview jobs and resets p
         assert st.clipboard.items[0].link_meta().status is LinkPreviewStatus.LocalOnly
     } }
 }
+
+test "preview_host_is_public allows Punycode IDN TLDs while keeping SSRF and malformed-TLD guards" {
+    for host in [
+        "xn--80aswg.xn--p1ai",
+        "example.xn--fiqs8s",
+        "site.xn--80asehdb",
+        "portal.xn--vermgensberatung-pwb",
+        "SITE.XN--P1AI",
+        "xn--bcher-kva.de",
+    ] {
+        assert preview_host_is_public(host)
+        assert preview_policy("https://$host/") is PreviewPolicy.Fetchable
+        assert lp_url_is_safe("https://$host/page")
+    }
+    for bad in [
+        "example.xn--",
+        "example.xn---a",
+        "example.xn--a-",
+        "example.a1",
+        "example.a-b",
+        "example.123",
+        "127.0.0.1",
+        "10.0.0.1",
+        "localhost",
+        "app.localhost",
+        "printer.local",
+        "svc.internal",
+        "box.ts.net",
+        "metadata.google.internal",
+        "xn--p1ai",
+    ] {
+        assert !preview_host_is_public(bad)
+        assert preview_policy("https://$bad/") is PreviewPolicy.NoFetch
+    }
+    assert preview_policy("http://xn--80aswg.xn--p1ai/") is PreviewPolicy.NoFetch
+    assert !lp_url_is_safe("https://xn--80aswg.xn--p1ai/a b")
+    assert !preview_host_is_public("site.\u{0440}\u{0444}")
+}

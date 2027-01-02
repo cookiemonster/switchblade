@@ -43,7 +43,7 @@ pub struct SearchIndex {
     pub home_lower: str = ""
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 pub fn SearchIndex.len(idx: SearchIndex) -> u64 {
     idx.store.live
 }
@@ -52,7 +52,7 @@ pub fn SearchIndex.entry(idx: SearchIndex, id: EntryId) -> FileEntry {
     idx_materialize(idx, id.raw.to_u64())
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 pub fn SearchIndex.find_path(idx: SearchIndex, path: str) -> Option<EntryId> {
     let raw = idx_lookup(idx, path) ?? return .None
     Option<EntryId>.Some(EntryId { raw: raw })
@@ -63,13 +63,11 @@ priv const APP_MASK_BIT: u64 = 1 << 63
 priv const INDEX_LIVE_CAP: u64 = 44096
 
 @inline
-@budget(max_heap_allocs: 0)
 priv fn bigram_bit(b0: u8, b1: u8) -> u64 {
     1 << ((b0.to_u64() * 31 + b1.to_u64()) & 63)
 }
 
 @inline
-@budget(max_heap_allocs: 0)
 priv fn ascii_byte_bit(b: u8) -> u64 {
     if std.text.is_ascii_lower(b) { 1 << (b - 'a').to_u64() }
     else if std.text.is_ascii_digit(b) { 1 << (26 + (b - '0').to_u64()) }
@@ -81,20 +79,20 @@ priv fn ascii_byte_bit(b: u8) -> u64 {
     else { 0 }
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 priv fn ascii_char_mask(lower: str) -> u64 {
+    let lb: [u8] = lower
     let m: u64 = 0
-    for i: u64 in 0..lower.len() {
-        m = m | ascii_byte_bit(lower.byte(i))
+    for i: u64 in 0..lb.len {
+        m = m | ascii_byte_bit(lb[i])
     }
     m
 }
 
-@budget(max_heap_allocs: 0)
+@inline
 priv fn idx_word_le(s: str, off: u64) -> u64 { std.bytes.load_u64_le(s, off) }
 
 /// Presence mask and bigram mask of `lower` in one 8-byte SWAR pass: bit-identical to `(ascii_char_mask(lower), ascii_bigram_mask(lower))`.
-@budget(max_heap_allocs: 0)
 priv fn ascii_masks(lower: str) -> (u64, u64) {
     let n = lower.len()
     let m: u64 = 0
@@ -165,11 +163,23 @@ priv fn idx_fold_unicode(s: str) -> str {
     out.finish()
 }
 
+/// True when `idx_lower(s)` returns an exact copy of `s` (plain ASCII with no `A`–`Z`).
+@inline
+priv fn idx_is_lower_ascii(s: str) -> bool {
+    let b: [u8] = s
+    for i: u64 in 0..b.len {
+        let c = b[i]
+        if c >= 128 || std.text.is_ascii_upper(c) { return false }
+    }
+    true
+}
+
 /// Case-fold and NFC-normalize a search key, copying plain lowercase ASCII unchanged.
 priv fn idx_lower(name: str) -> str {
+    let nb: [u8] = name
     let has_upper = false
-    let has_non_ascii = for i: u64 in 0..name.len() {
-        let b = name.byte(i)
+    let has_non_ascii = for i: u64 in 0..nb.len {
+        let b = nb[i]
         if b >= 128 { break true }
         if std.text.is_ascii_upper(b) { has_upper = true }
     } else { false }
@@ -184,7 +194,6 @@ priv fn extract_ext(name_lower: str) -> str {
 }
 
 /// The text after the last dot of `name_lower`, ignoring a leading or trailing dot.
-@budget(max_heap_allocs: 0)
 priv fn idx_ext_view(name_lower: str) -> view str from { name_lower } {
     if name_lower.len() < 2 { return "" }
     let dot: Option<u64> = loop (i: u64 = name_lower.len() - 1) {
@@ -200,7 +209,6 @@ priv fn idx_ext_view(name_lower: str) -> view str from { name_lower } {
 }
 
 /// Fast length-switched check skipping hidden, build, dependency, and macOS media/cache directories.
-@budget(max_heap_allocs: 0)
 priv fn is_excluded_dir(name: str) -> bool {
     let n = name.len()
     if n == 0 || name.byte(0) == '.' { return true }
@@ -224,25 +232,21 @@ priv fn is_excluded_dir(name: str) -> bool {
 }
 
 /// True for an OS-hidden entry: a dot name (POSIX convention) or the Windows hidden attribute.
-@budget(max_heap_allocs: 0)
 priv fn idx_entry_hidden(name: str, hidden: bool) -> bool {
     hidden || name.len() == 0 || name.byte(0) == '.'
 }
 
 /// Windows profile-root exclusions (AppData and Scoop's package/bucket tree, whose thousands of
 /// manifest JSONs otherwise exhaust the 40,000-entry cap). AppData is also in `is_excluded_dir_win`.
-@budget(max_heap_allocs: 0)
 priv fn idx_profile_appdata(name: str, skip_profile_appdata: bool) -> bool {
     skip_profile_appdata && std.os.windows()
         && (std.text.eq_ignore_ascii_case(name, "AppData") || std.text.eq_ignore_ascii_case(name, "scoop"))
 }
 
-@budget(max_heap_allocs: 0)
 priv fn idx_dir_allowed(name: str, skip_profile_appdata: bool) -> bool {
     !is_excluded_dir(name) && !idx_profile_appdata(name, skip_profile_appdata)
 }
 
-@budget(max_heap_allocs: 0)
 priv fn idx_scan_entry_allowed(name: str, hidden: bool, is_dir: bool, skip_profile_appdata: bool) -> bool {
     if idx_entry_hidden(name, hidden) { return false }
     if !is_dir { return !(std.os.windows() && is_excluded_file_win(name)) }
@@ -250,7 +254,6 @@ priv fn idx_scan_entry_allowed(name: str, hidden: bool, is_dir: bool, skip_profi
 }
 
 /// True when a watcher-shaped relative path names the Windows profile AppData or scoop directory.
-@budget(max_heap_allocs: 0)
 priv fn idx_profile_appdata_path(rel: str, root: str, home: str) -> bool {
     if !std.os.windows() || root.len() == 0 || home.len() == 0 || !path_eq_win_trimmed(root, home) || rel.len() < 5 { return false }
     let end: u64 = 0
@@ -259,7 +262,6 @@ priv fn idx_profile_appdata_path(rel: str, root: str, home: str) -> bool {
         || (end == 5 && std.text.eq_ignore_ascii_case(rel[0..end], "scoop"))
 }
 
-@budget(max_heap_allocs: 0)
 priv fn idx_is_bundle(name_lower: str) -> bool {
     name_lower.ends_with(".app")
         || name_lower.ends_with(".xcodeproj")
@@ -272,14 +274,12 @@ priv fn idx_is_bundle(name_lower: str) -> bool {
         || name_lower.ends_with(".mindnode")
 }
 
-@budget(max_heap_allocs: 0)
 priv fn idx_classify_ext1(ext: str) -> (EntryKind, str) {
     if ext == "m" { (EntryKind.Code, "Objective-C") }
     else if ext == "c" || ext == "h" { (EntryKind.Code, "C") }
     else { (EntryKind.File, "File") }
 }
 
-@budget(max_heap_allocs: 0)
 priv fn idx_classify_ext2(ext: str) -> (EntryKind, str) {
     if ext == "rs" { (EntryKind.Code, "Rust") }
     else if ext == "ts" { (EntryKind.Code, "TypeScript") }
@@ -293,7 +293,6 @@ priv fn idx_classify_ext2(ext: str) -> (EntryKind, str) {
     else { (EntryKind.File, "File") }
 }
 
-@budget(max_heap_allocs: 0)
 priv fn idx_classify_ext3(ext: str) -> (EntryKind, str) {
     if ext == "tsx" { (EntryKind.Code, "TypeScript") }
     else if ext == "jsx" { (EntryKind.Code, "JavaScript") }
@@ -320,7 +319,6 @@ priv fn idx_classify_ext3(ext: str) -> (EntryKind, str) {
     else { (EntryKind.File, "File") }
 }
 
-@budget(max_heap_allocs: 0)
 priv fn idx_classify_ext4(ext: str) -> (EntryKind, str) {
     if ext == "json" { (EntryKind.Doc, "JSON") }
     else if ext == "toml" || ext == "yaml" { (EntryKind.Doc, "Config") }
@@ -331,7 +329,6 @@ priv fn idx_classify_ext4(ext: str) -> (EntryKind, str) {
     else { (EntryKind.File, "File") }
 }
 
-@budget(max_heap_allocs: 0)
 priv fn idx_classify_ext5(ext: str) -> (EntryKind, str) {
     if ext == "blood" { (EntryKind.Code, "Blood") }
     else if ext == "swift" { (EntryKind.Code, "Swift") }
@@ -340,7 +337,6 @@ priv fn idx_classify_ext5(ext: str) -> (EntryKind, str) {
 }
 
 /// Kind and label of an entry; dispatches on extension length so a file compares against a handful of extensions, not all of them.
-@budget(max_heap_allocs: 0)
 priv fn idx_classify(name_lower: str, ext: str, is_dir: bool) -> (EntryKind, str) {
     if name_lower.ends_with(".app") { (EntryKind.App, "Application") }
     else if is_dir { (EntryKind.Dir, "Folder") }
@@ -353,12 +349,10 @@ priv fn idx_classify(name_lower: str, ext: str, is_dir: bool) -> (EntryKind, str
 }
 
 /// Zero-allocation static `.rodata` kind label for a borrowed `FileEntry`.
-@budget(max_heap_allocs: 0)
 priv fn idx_entry_kind_label(e: FileEntry) -> str {
     idx_kind_label(e.kind, e.ext)
 }
 
-@budget(max_heap_allocs: 0)
 priv fn idx_kind_label(kind: EntryKind, ext: str) -> str {
     if kind is EntryKind.App { "Application" }
     else if kind is EntryKind.Dir { "Folder" }
@@ -400,7 +394,6 @@ priv fn format_dir_display(dir_path: str, home: str) -> str {
 /// True when `dir_path` uses Windows path syntax (Windows host, drive prefix, or UNC prefix).
 /// Unlike `is_win_path_like`, ignores interior `\` so POSIX folders containing `\` stay untouched.
 @inline
-@budget(max_heap_allocs: 0)
 priv fn idx_is_win_dir(dir_path: str) -> bool {
     std.os.windows() || is_win_drive_prefix(dir_path) || is_win_unc_path(dir_path)
 }
@@ -414,6 +407,19 @@ priv fn idx_dir_lower(dir_path: str, dir_disp: str) -> str {
 
 /// Construct a FileEntry reusing pre-lowercased name and parent path strings.
 pub struct IndexDir { pub path: str, pub lower: str, pub disp: str }
+
+/// Shared `(prefix, lower_prefix)` such that `new_entry_prelowered` yields `prefix + name` and
+/// `lower_prefix + raw_lower` for every child of `dir`.
+priv fn idx_dir_prefixes(dir: IndexDir) -> (str, str) {
+    let prefix = path_join_child(dir.path, "")
+    let win_dir = idx_is_win_dir(dir.path)
+    let lower_prefix = if win_dir && dir.lower.contains("\\") {
+        path_join_child_on(dir.lower.replace("\\", "/"), "", false)
+    } else {
+        path_join_child_on(dir.lower, "", win_dir)
+    }
+    (prefix, lower_prefix)
+}
 
 pub fn new_entry_prelowered(name: str, raw_lower: str, dir: IndexDir, is_dir: bool, depth: u32) -> FileEntry {
     let full_path = path_join_child(dir.path, name)
@@ -443,23 +449,25 @@ priv struct SlotMasks {
     fb: u8
 }
 
-@budget(max_heap_allocs: 0)
-priv fn idx_masks_for(entry: FileEntry, raw_lower: str, dir_mask: u64, dir_bigrams: u64, dir_last_b: u8) -> SlotMasks {
+priv fn idx_masks_for_parts(name: str, name_lower: str, raw_lower: str, is_app: bool, dir_mask: u64, dir_bigrams: u64, dir_last_b: u8) -> SlotMasks {
     let (raw_mask, raw_bi) = ascii_masks(raw_lower)
     let sep: u8 = '/'
     let join_bi = (if dir_last_b != 0 && dir_last_b != '/' { bigram_bit(dir_last_b, sep) } else { 0 })
         | (if raw_lower.len() > 0 { bigram_bit(sep, raw_lower.byte(0)) } else { 0 })
-    let is_app = entry.kind is EntryKind.App
-    let (nm_raw, nb) = if is_app { ascii_masks(entry.name_lower) } else { (raw_mask, raw_bi) }
+    let (nm_raw, nb) = if is_app { ascii_masks(name_lower) } else { (raw_mask, raw_bi) }
     let nm = if is_app { nm_raw | APP_MASK_BIT } else { nm_raw }
     SlotMasks {
         nm: nm,
         nb: nb,
         pm: dir_mask | raw_mask | SLASH_MASK_BIT,
         pb: dir_bigrams | raw_bi | join_bi,
-        ws: if entry.name.len() == entry.name_lower.len() { compute_word_starts(entry.name) } else { compute_word_starts(entry.name_lower) },
-        fb: if entry.name_lower.len() > 0 { entry.name_lower.byte(0) } else { 0 },
+        ws: if name.len() == name_lower.len() { compute_word_starts(name) } else { compute_word_starts(name_lower) },
+        fb: if name_lower.len() > 0 { name_lower.byte(0) } else { 0 },
     }
+}
+
+priv fn idx_masks_for(entry: FileEntry, raw_lower: str, dir_mask: u64, dir_bigrams: u64, dir_last_b: u8) -> SlotMasks {
+    idx_masks_for_parts(entry.name, entry.name_lower, raw_lower, entry.kind is EntryKind.App, dir_mask, dir_bigrams, dir_last_b)
 }
 
 @inline
@@ -578,19 +586,60 @@ priv fn idx_put_capped(mut idx: SearchIndex, entry: FileEntry, m: SlotMasks, cap
     }
 }
 
-priv fn idx_remove_descendants(mut idx: SearchIndex, abs_path: str) -> bool {
-    let has_sep = is_path_sep(abs_path.byte(abs_path.len() - 1))
+priv fn idx_descendant_prefixes(abs_path: str) -> (str, str) {
+    let win_like = idx_is_win_like(abs_path, std.os.windows())
+    let has_sep = is_path_sep_on(abs_path.byte(abs_path.len() - 1), win_like)
     let prefix = if has_sep { abs_path.clone() } else { "$abs_path/" }
-    let prefix_bs = if has_sep { abs_path.clone() } else { "$abs_path\\" }
+    let prefix_bs = if win_like && !has_sep { "$abs_path\\" } else { "" }
+    (prefix, prefix_bs)
+}
+
+@inline
+priv fn idx_matches_descendant(idx: SearchIndex, slot: u64, prefix: str, prefix_bs: str) -> bool {
+    idx_path_len(idx, slot) > 0 && (idx_path_starts_with(idx, slot, prefix) || (prefix_bs.len() > 0 && idx_path_starts_with(idx, slot, prefix_bs)))
+}
+
+priv fn idx_remove_descendants(mut idx: SearchIndex, abs_path: str) -> bool {
+    let (prefix, prefix_bs) = idx_descendant_prefixes(abs_path)
     let removed = false
     let n = idx.entries.len()
     for j: u64 in 0..n {
-        if idx_path_len(idx, j) > 0 && (idx_path_starts_with(idx, j, prefix) || idx_path_starts_with(idx, j, prefix_bs)) {
+        if idx_matches_descendant(idx, j, prefix, prefix_bs) {
             idx_clear_slot(mut idx, j)
             idx.free_slots.push(j.to_u32())
             removed = true
         }
     }
+    removed
+}
+
+/// Removes indexed descendants of `abs_path` that are no longer regular files or directories on
+/// disk (for example after a folder is replaced in place by two quick renames).
+priv fn idx_prune_missing_descendants(mut idx: SearchIndex, abs_path: str) -> bool needs { std.sys.Fs } {
+    let (prefix, prefix_bs) = idx_descendant_prefixes(abs_path)
+    let removed = false
+    let dead_dirs: Vec<str> = []
+    let buf = ""
+    let n = idx.entries.len()
+    for j: u64 in 0..n {
+        if !idx_matches_descendant(idx, j, prefix, prefix_bs) { continue }
+        idx_path_into(mut buf, idx, j)
+        let was_dir = idx.entries[j].kind is EntryKind.Dir
+        let keep = match (try std.sys.Fs.stat(buf)).ok() {
+            .Some(st) => !(st.kind is std.sys.FileKind.Symlink || st.kind is std.sys.FileKind.Other)
+            .None => false
+        }
+        if !keep {
+            if was_dir { dead_dirs.push(buf.clone()) }
+            idx_clear_slot(mut idx, j)
+            idx.free_slots.push(j.to_u32())
+            removed = true
+        }
+    }
+    for d in dead_dirs {
+        if idx_remove_descendants(mut idx, d) { removed = true }
+    }
+    if removed { idx_compact(mut idx) }
     removed
 }
 

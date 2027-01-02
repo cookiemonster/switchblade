@@ -68,7 +68,7 @@ priv struct CatAppInput { path: str, canon_path: str, parent_dir: str, bundle_id
 priv fn cat_make_app(input: CatAppInput, root_prio: u8, has_icon: bool, is_running: bool, mtime_s: i64, home: str) -> AppRecord {
     let title_lower = idx_lower(input.title)
     let (cm, bm) = ascii_masks(title_lower)
-    let ws = compute_word_starts(input.title)
+    let ws = compute_word_starts_for(input.title, title_lower)
     let alts: Vec<str> = []
     let alts_lower: Vec<str> = []
     let alts_ws: Vec<u64> = []
@@ -77,10 +77,11 @@ priv fn cat_make_app(input: CatAppInput, root_prio: u8, has_icon: bool, is_runni
             let p = std.text.trim(part)
             if p.len() > 0 {
                 let ps = p.clone()
-                let pl = std.text.lower(ps)
+                let pl = idx_lower(ps)
+                let pws = compute_word_starts_for(ps, pl)
                 alts.push(ps)
                 alts_lower.push(pl)
-                alts_ws.push(compute_word_starts(p))
+                alts_ws.push(pws)
             }
         }
     }
@@ -194,8 +195,12 @@ pub fn CatalogIndex.parse_tsv(raw: str, home: str) -> CatalogIndex {
     cat_finalize_dedupe(raw_apps, home)
 }
 
+priv fn cat_is_desktop_entry_path(path: str) -> bool {
+    path.ends_with(".desktop") && !is_win_drive_prefix(path) && !is_win_unc_path(path) && !is_win_apps_folder_path(path)
+}
+
 priv fn cat_running_path_key(path: str) -> str {
-    if std.os.windows() || is_win_drive_prefix(path) || is_win_unc_path(path) {
+    if !cat_is_desktop_entry_path(path) && (std.os.windows() || is_win_drive_prefix(path) || is_win_unc_path(path)) {
         std.text.lower(path).replace("\\", "/")
     } else {
         path.clone()
@@ -203,27 +208,37 @@ priv fn cat_running_path_key(path: str) -> str {
 }
 
 /// Refresh live is_running flags with one parse and constant-time membership checks.
+/// Linux `.desktop` IDs are case-sensitive per Desktop Entry Spec 1.5; Windows/macOS IDs stay folded.
 pub fn CatalogIndex.refresh_running(mut cat: CatalogIndex, raw_running: str) {
     let run_paths: Map<str, bool> = Map.new()
-    let run_bids: Map<str, bool> = Map.new()
+    let run_ids: Map<str, bool> = Map.new()
+    let run_ids_lower: Map<str, bool> = Map.new()
     for line in std.text.split(raw_running, "\n") {
         if line.len() == 0 { continue }
         let cols: Vec<str> = std.text.split(line, "\t")
         if cols.len() >= 2 {
             if cols[0].len() > 0 { run_paths.insert(cat_running_path_key(cols[0]), true) }
-            if cols[1].len() > 0 { run_bids.insert(std.text.lower(cols[1]), true) }
+            if cols[1].len() > 0 {
+                run_ids.insert(cols[1].clone(), true)
+                run_ids_lower.insert(std.text.lower(cols[1]), true)
+            }
         }
     }
     for a in mut cat.apps {
-        a.is_running = run_paths.contains(cat_running_path_key(a.canon_path)) || (
-            a.bundle_id.len() > 0 && !std.text.contains(a.title, "fix-") && run_bids.contains(std.text.lower(a.bundle_id))
-        )
+        let id_hit = if a.bundle_id.len() == 0 || std.text.contains(a.title, "fix-") {
+            false
+        } else if cat_is_desktop_entry_path(a.path) || cat_is_desktop_entry_path(a.canon_path) {
+            run_ids.contains(a.bundle_id)
+        } else {
+            run_ids_lower.contains(std.text.lower(a.bundle_id))
+        }
+        a.is_running = run_paths.contains(cat_running_path_key(a.canon_path)) || id_hit
     }
 }
 
-/// Lowercase app name with any trailing platform launcher extension dropped, for catalog lookups.
+/// Case-folded app name with any trailing platform launcher extension dropped, for catalog lookups.
 priv fn cat_app_key(name: str) -> str {
-    let low = std.text.lower(std.text.trim(name))
+    let low = idx_lower(std.text.trim(name))
     if low.ends_with(".appref-ms") {
         low[0..(low.len() - 10)].clone()
     } else if low.ends_with(".desktop") {

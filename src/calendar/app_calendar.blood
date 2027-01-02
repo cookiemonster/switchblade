@@ -113,7 +113,7 @@ priv fn app_join_next_meeting(mut st: LauncherState, mut vs: LauncherViewState, 
         app_enter_mode(mut st, mut vs, host, ViewMode.Schedule)
         return ()
     }
-    if st.live.schedule.status is ScheduleStatus.Unavailable {
+    if st.live.schedule.is_confirmed_unavailable(st.platform) {
         app_set_toast(mut st, sched_unavailable_toast(st.platform), now_ns)
         return ()
     }
@@ -181,7 +181,7 @@ priv fn app_stage_create_event_text(mut st: LauncherState, mut vs: LauncherViewS
         app_set_toast(mut st, st.platform.unavailable(), now_ns)
         return ()
     }
-    if st.is_live() && st.platform.is_windows() && st.live.schedule.status is ScheduleStatus.Unavailable {
+    if st.is_live() && st.platform.is_windows() && st.live.schedule.is_confirmed_unavailable(st.platform) {
         app_set_toast(mut st, sched_unavailable_toast(st.platform), now_ns)
         return ()
     }
@@ -329,7 +329,7 @@ priv fn app_calendar_step_field(mut st: LauncherState, host: HostHandle, reverse
 priv fn app_calendar_click(mut st: LauncherState, vs: LauncherViewState, host: HostHandle, px: f32, py: f32) needs { Panel } {
     let r = calendar_input_rect(vs)
     if hit_test_rect(r, 0.0, px, py) {
-        let x = px - r.x + ti_scroll_x(st.input.query_w, st.input.query_caret_x, r.w)
+        let x = px - r.x + app_query_scroll_x(st, vs, r.w)
         let lo: u64 = 0
         let hi = st.query.len()
         while lo < hi {
@@ -384,6 +384,7 @@ priv fn app_refresh_stale_schedule(mut st: LauncherState, host: HostHandle, now_
     if !st.is_live() || st.mode is ViewMode.Onboarding || st.live.schedule.extending
         || !ScheduleState.wants_background_refresh(st.live.schedule, now_s) { return () }
     if !calendar_in_use(st) { return () }
+    ScheduleState.note_request(mut st.live.schedule, false)
     st.live.schedule.refresh_asked_s = now_s
     st.live.schedule.preserve_pos = true
     let days = if st.live.schedule.horizon_days > 0 { st.live.schedule.horizon_days } else { SCHED_INITIAL_DAYS }
@@ -394,7 +395,7 @@ priv fn app_refresh_stale_schedule(mut st: LauncherState, host: HostHandle, now_
 /// live it queues the local calendar write and waits for the done menu event.
 priv fn app_submit_create_event(mut st: LauncherState, mut vs: LauncherViewState, host: HostHandle, now_ns: u64) needs { AppServices, std.sys.Clock } {
     if st.live.creating_event { return () }
-    if st.is_live() && st.platform.is_windows() && st.live.schedule.status is ScheduleStatus.Unavailable {
+    if st.is_live() && st.platform.is_windows() && st.live.schedule.is_confirmed_unavailable(st.platform) {
         app_set_toast(mut st, sched_unavailable_toast(st.platform), now_ns)
         return ()
     }
@@ -451,6 +452,7 @@ priv fn app_on_schedule_create_done(mut st: LauncherState, mut vs: LauncherViewS
     } else if code == 3 {
         app_set_toast(mut st, "Check the event date and local time", now_ns)
     } else if code == 5 {
+        st.live.schedule.passive_unavailable = false
         app_set_toast(mut st, sched_unavailable_toast(st.platform), now_ns)
     } else {
         app_set_toast(mut st, "Couldn't save “${title}”", now_ns)

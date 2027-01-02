@@ -166,7 +166,7 @@ priv fn clip_tsv_unescape(s: str) -> str {
 }
 
 /// Bounded upfront row estimate for `ClipboardHistory.decode_tsv`, counting lines that open like a
-/// row so corrupt input reserves little; genuine pinned rows past the cap still grow normally.
+/// row so corrupt input reserves little; genuine rows past the cap still grow normally.
 priv fn clip_tsv_row_estimate(raw: str) -> u64 {
     let n = raw.len()
     let pinned: u64 = 0

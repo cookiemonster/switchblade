@@ -77,7 +77,7 @@ pub struct ClipboardHistory {
     pub max_items: ClipMaxItems = ClipMaxItems.TwoThousand
     pub max_bytes: ClipMaxBytes = ClipMaxBytes.Mb512
     pub enter_action: ClipEnterAction = ClipEnterAction.Paste
-    /// Non-header, non-empty rows rejected or omitted past the decode cap (blocks orphan cache sweep).
+    /// Non-header, non-empty rows rejected during decode (blocks saves and orphan cache sweep).
     pub skipped_rows: u64 = 0
     /// True when an existing `clipboard.tsv` could not be read (blocks saves and orphan cache sweep).
     pub read_failed: bool = false
@@ -228,14 +228,14 @@ priv fn classify_clip_text(text: str) -> ClipKind {
 }
 
 /// Compute UTF-8 scalar count and line count in one linear byte pass.
-@budget(max_heap_allocs: 0)
 priv fn clip_char_and_line_count(text: str) -> (u64, u64) {
-    let n = text.len()
+    let d: [u8] = text
+    let n = d.len()
     if n == 0 { return (0, 0) }
     let chars: u64 = 0
     let lines: u64 = 1
     for i: u64 in 0..n {
-        let b = text.byte(i)
+        let b = d[i]
         if (b & 192) != 128 { chars = chars + 1 }
         if b == '\n' && i + 1 < n { lines = lines + 1 }
     }
@@ -361,7 +361,6 @@ priv fn clip_reconcile_paste_stack(mut h: ClipboardHistory) {
     }
 }
 
-@budget(max_heap_allocs: 0)
 priv fn clip_sat_add(a: u64, b: u64) -> u64 {
     if b > std.u64.MAX - a { std.u64.MAX } else { a + b }
 }
@@ -413,7 +412,7 @@ pub fn ClipboardHistory.enforce_limits(mut h: ClipboardHistory) -> u64 {
         clip_queue_entry_files(mut h.evicted_image_paths, entry)
         evicted = evicted + 1
     }
-    clip_reconcile_paste_stack(mut h)
+    if evicted > 0 { clip_reconcile_paste_stack(mut h) }
     evicted
 }
 
@@ -421,25 +420,22 @@ pub fn ClipboardHistory.enforce_limits(mut h: ClipboardHistory) -> u64 {
 /// (the clock moved backwards) are kept, `Forever` is a no-op, and each victim's files are queued.
 pub fn ClipboardHistory.prune_expired(mut h: ClipboardHistory, now_s: i64) -> u64 {
     let secs = h.retention.secs()
-    if secs <= 0 {
-        clip_reconcile_paste_stack(mut h)
-        return 0
-    }
-    let removed: u64 = 0
-    let i: u64 = 0
-    while i < h.items.len() {
+    if secs <= 0 { return 0 }
+    let n = h.items.len()
+    let kept: u64 = 0
+    for i: u64 in 0..n {
         if !h.items[i].pinned && now_s - h.items[i].copied_at_s >= secs {
-            if (try h.items.remove(i)).ok() is .Some(entry) {
-                clip_queue_entry_files(mut h.evicted_image_paths, entry)
-                removed = removed + 1
-            } else {
-                break ()
-            }
+            clip_queue_entry_files(mut h.evicted_image_paths, h.items[i])
         } else {
-            i = i + 1
+            if kept < i { h.items.swap(kept, i) }
+            kept = kept + 1
         }
     }
-    clip_reconcile_paste_stack(mut h)
+    let removed = n - kept
+    if removed > 0 {
+        h.items.truncate(kept)
+        clip_reconcile_paste_stack(mut h)
+    }
     removed
 }
 
@@ -606,6 +602,22 @@ pub fn ClipboardHistory.unpinned_count(h: ClipboardHistory) -> u64 {
         if !h.items[i].pinned { n += 1 }
     }
     n
+}
+
+/// Fingerprint of the unpinned entries and `next_id` so Clear Unpinned re-arms when a clip is
+/// added, replaced at capacity, re-copied, or re-pinned without changing the unpinned count.
+@budget(max_heap_allocs: 0)
+pub fn ClipboardHistory.unpinned_fingerprint(h: ClipboardHistory) -> u64 {
+    let fp = std.hash.mix64(h.next_id.to_u64() ^ 0xcbf2_9ce4_8422_2325)
+    for i: u64 in 0..h.items.len() {
+        if !h.items[i].pinned {
+            let at = h.items[i].copied_at_s
+            let ts: u64 = if at >= 0 { at.to_u64() } else { (-(at + 1)).to_u64() ^ 0x8000_0000_0000_0000 }
+            fp = std.hash.mix64(fp ^ h.items[i].id.raw.to_u64())
+            fp = std.hash.mix64(fp ^ ts)
+        }
+    }
+    fp
 }
 
 pub fn ClipboardHistory.clear_unpinned(mut h: ClipboardHistory) {

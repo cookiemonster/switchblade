@@ -82,6 +82,10 @@ priv fn app_return_to_settings(mut st: LauncherState, mut vs: LauncherViewState,
 /// the tab and row under it. Ignore-list edits are saved as they happen, so nothing is lost here.
 priv fn app_close_settings_page(mut st: LauncherState) {
     if st.panel.settings.page is SettingsPage.None { return () }
+    if st.panel.settings.page is SettingsPage.Hyperkey { picking_key: true, status, platform, needs_ax, .. } && !hyperkey_shows_ax_primer(platform, status, needs_ax) {
+        app_hyperkey_page_show(mut st, 1)
+        return ()
+    }
     if !(st.panel.settings.page is SettingsPage.Group { .. }) {
         if st.panel.settings.parent_group is .Some(group) {
             let sel = st.panel.settings.parent_group_sel
@@ -299,12 +303,14 @@ priv fn app_ignored_page_commit(mut st: LauncherState, host: HostHandle) needs {
         app_ignored_page_show_newest(mut st)
     } else {
         let msg = if apps {
-            "Already ignored, or not a valid ID"
+            clip_source_refusal_note(st.overrides, d)
         } else if includes {
             let sys_drive = if st.platform.is_windows() { win_system_drive_letter(st.rt.win_env) } else { 0 }
             include_folder_refusal_note_with_sys(st.overrides, d, st.platform, sys_drive)
+        } else if files {
+            file_ignore_refusal_note(st.overrides, d)
         } else {
-            "Already ignored, or empty pattern"
+            clip_pattern_refusal_note(st.overrides, d)
         }
         app_ignored_page_set(mut st, d, msg)
     }
@@ -383,7 +389,7 @@ priv fn app_ignored_page_undo(mut st: LauncherState, host: HostHandle, now_ns: u
             return ()
         }
         undo.push(entry)
-        app_ignored_page_put(mut st, d, if includes { "Folder list is full (64 max)" } else { "Ignore list is full (64 max)" }, move undo)
+        app_ignored_page_put(mut st, d, if includes { "Folder list is full (64 max)" } else { IGNORE_LIST_FULL_NOTE }, move undo)
         return ()
     }
     app_ignored_page_put(mut st, d, "", move undo)
@@ -489,6 +495,7 @@ priv fn app_oc_password_key(mut st: LauncherState, host: HostHandle, key: u32, c
 /// that reaches it, so the list under it never moves.
 priv fn app_settings_page_key(mut st: LauncherState, host: HostHandle, key: u32, mods: u32, now_ns: u64) -> bool needs { AppServices, std.sys.Fs } {
     if !settings_has_page(st) { return false }
+    if (mods & MOD_REPEAT) != 0 && key == KEY_RETURN { return true }
     match st.panel.settings.page {
         SettingsPage.None => ()
         SettingsPage.IgnoredApps { .. } | SettingsPage.IgnoredPatterns { .. } | SettingsPage.FileIncludeFolders { .. } | SettingsPage.FileIgnorePatterns { .. } => app_ignored_page_key(mut st, host, key, mods, now_ns)

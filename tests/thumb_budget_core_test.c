@@ -90,18 +90,49 @@ static void test_sweep_bounds(void) {
 }
 
 static void test_keys(void) {
-    uint64_t raw = UINT64_C(0x7FFFFFFFFFFFFFFF);
-    assert(!sb_tcache_is_preview(sb_tcache_tag_key(raw, false, 2.0f)));
-    assert(sb_tcache_tag_key(SB_TCACHE_PREVIEW_KEY, false, 2.0f) != 0u);
-    assert(sb_tcache_tag_key(42u, false, 1.0f) == sb_tcache_tag_key(42u, false, 2.0f));
-    for (uint64_t k = 1u; k < 2000u; k++) {
-        uint64_t a = sb_tcache_tag_key(k * UINT64_C(0x9E3779B97F4A7C15), true, 2.0f);
-        assert(sb_tcache_is_preview(a));
-        assert(a == sb_tcache_tag_key(k * UINT64_C(0x9E3779B97F4A7C15), true, 2.0f));
-        assert(a != sb_tcache_tag_key(k * UINT64_C(0x9E3779B97F4A7C15), true, 1.0f));
+    assert(!sb_tcache_kind_release_on_hide(SWITCHBLADE_THUMB_MINI));
+    assert(!sb_tcache_kind_release_on_hide(SWITCHBLADE_THUMB_FAVICON));
+    assert(!sb_tcache_kind_release_on_hide(SWITCHBLADE_THUMB_CONTACT));
+    assert(sb_tcache_kind_release_on_hide(SWITCHBLADE_THUMB_CARD));
+    assert(sb_tcache_kind_release_on_hide(SWITCHBLADE_THUMB_PREVIEW));
+
+    const uint64_t keep_kinds[] = {
+        SWITCHBLADE_THUMB_MINI,
+        SWITCHBLADE_THUMB_FAVICON,
+        SWITCHBLADE_THUMB_CONTACT,
+    };
+    const uint64_t raws[] = { UINT64_C(0x7FFFFFFFFFFFFFFF), UINT64_C(0xFFFFFFFFFFFFFFFF) };
+    for (size_t i = 0; i < sizeof(keep_kinds) / sizeof(keep_kinds[0]); i++) {
+        uint64_t kind = keep_kinds[i];
+        for (size_t j = 0; j < sizeof(raws) / sizeof(raws[0]); j++) {
+            uint64_t tagged = sb_tcache_tag_key(raws[j], kind, 2.0f);
+            assert(!sb_tcache_is_preview(tagged));
+            assert(!sb_tcache_release_on_hide(tagged));
+        }
+        assert(sb_tcache_tag_key(SB_TCACHE_HIDE_MASK, kind, 2.0f) != 0u);
+        assert(sb_tcache_tag_key(42u, kind, 1.0f) == sb_tcache_tag_key(42u, kind, 2.0f));
     }
-    // macOS contact keys set bit 63 and are never previews.
-    assert(!sb_tcache_is_preview((UINT64_C(1) << 63) | SB_TCACHE_PREVIEW_KEY | 5u));
+
+    for (uint64_t k = 1u; k < 2000u; k++) {
+        uint64_t h = k * UINT64_C(0x9E3779B97F4A7C15);
+        uint64_t a = sb_tcache_tag_key(h, SWITCHBLADE_THUMB_PREVIEW, 2.0f);
+        assert(sb_tcache_is_preview(a) && sb_tcache_release_on_hide(a));
+        assert((a & SB_TCACHE_CARD_KEY) == 0u);
+        assert(a == sb_tcache_tag_key(h, SWITCHBLADE_THUMB_PREVIEW, 2.0f));
+        assert(a != sb_tcache_tag_key(h, SWITCHBLADE_THUMB_PREVIEW, 1.0f));
+
+        // Cards release on hide, clear bit 63 (Windows FNV hashes can set it),
+        // are never tagged as previews, and do not fold scale into the key.
+        uint64_t c = sb_tcache_tag_key(h | (UINT64_C(1) << 63), SWITCHBLADE_THUMB_CARD, 2.0f);
+        assert(!sb_tcache_is_preview(c) && sb_tcache_release_on_hide(c));
+        assert(c == sb_tcache_tag_key(h, SWITCHBLADE_THUMB_CARD, 1.0f));
+        assert(c != a);
+        assert(c != sb_tcache_tag_key(h, SWITCHBLADE_THUMB_MINI, 2.0f));
+    }
+    // macOS contact keys set bit 63 and are never previews or released on hide.
+    uint64_t contact = (UINT64_C(1) << 63) | SB_TCACHE_HIDE_MASK | 5u;
+    assert(!sb_tcache_is_preview(contact));
+    assert(!sb_tcache_release_on_hide(contact));
 }
 
 typedef struct { int pad; SbThumbUse use; char tail[3]; } Slot;

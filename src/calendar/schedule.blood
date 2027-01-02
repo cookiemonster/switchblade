@@ -78,11 +78,37 @@ pub struct ScheduleState {
     pub last_notices_tsv: str = ""
     /// When a hidden-panel background refresh was last requested (0 when never).
     pub refresh_asked_s: i64 = 0
+    /// True when the latest in-flight request omitted `allow_launch` (a passive background read).
+    pub pending_passive: bool = false
+    /// True when `status` is `Unavailable` solely from a passive background read that could not
+    /// start classic Outlook; explicit user actions may still try launching it (#1866).
+    pub passive_unavailable: bool = false
     pub locale: LocaleFormat = LocaleFormat {}
 }
 
 pub fn ScheduleState.can_create_event(sc: ScheduleState, platform: Platform) -> bool {
     sc.status is ScheduleStatus.Ready && !platform.is_linux()
+}
+
+/// True when the local calendar provider is confirmed unavailable on `platform`, rather than
+/// merely closed during a Windows background read that was not allowed to start Outlook (#1866).
+pub fn ScheduleState.is_confirmed_unavailable(sc: ScheduleState, platform: Platform) -> bool {
+    sc.status is ScheduleStatus.Unavailable && !(platform.is_windows() && sc.passive_unavailable)
+}
+
+/// Record whether an outgoing schedule request is permitted to launch the local provider.
+/// Call before mutating `status` to `Loading` or updating `refresh_asked_s`.
+pub fn ScheduleState.note_request(mut sc: ScheduleState, allow_launch: bool) {
+    if allow_launch {
+        sc.pending_passive = false
+        sc.passive_unavailable = false
+    } else {
+        let confirmed_unavail = sc.status is ScheduleStatus.Unavailable && !sc.passive_unavailable
+        let launch_in_flight = sc.status is ScheduleStatus.Loading && sc.refresh_asked_s > 0 && !sc.pending_passive
+        if !confirmed_unavail && !launch_in_flight {
+            sc.pending_passive = true
+        }
+    }
 }
 
 pub fn ScheduleState.new() -> ScheduleState {
@@ -413,6 +439,9 @@ pub fn ScheduleState.parse_tsv(mut sc: ScheduleState, raw: str, now_s: i64) {
             })
         }
     }
+    let was_passive = sc.pending_passive
+    sc.pending_passive = false
+    sc.passive_unavailable = was_passive && (st is ScheduleStatus.Unavailable)
     sc.status = st
     sc.events = evs
     sc.fetched_s = now_s
@@ -630,12 +659,18 @@ pub fn ScheduleState.apply_birthdays(mut sc: ScheduleState, contacts: Vec<Contac
         }
     }
     sc.events.sort_by(|a: ScheduleEvent, b: ScheduleEvent| -> std.Ordering {
-        if a.start_s < b.start_s { return std.Ordering.Less }
-        if a.start_s > b.start_s { return std.Ordering.Greater }
+        let ad = sched_local_day(a.start_s, a.start_tz(tz_offset_s))
+        let bd = sched_local_day(b.start_s, b.start_tz(tz_offset_s))
+        if ad < bd { return std.Ordering.Less }
+        if ad > bd { return std.Ordering.Greater }
         let ak: u8 = if a.all_day { 0 } else { 1 }
         let bk: u8 = if b.all_day { 0 } else { 1 }
         if ak < bk { return std.Ordering.Less }
         if ak > bk { return std.Ordering.Greater }
+        if !a.all_day {
+            if a.start_s < b.start_s { return std.Ordering.Less }
+            if a.start_s > b.start_s { return std.Ordering.Greater }
+        }
         a.title.cmp(b.title)
     })
 }

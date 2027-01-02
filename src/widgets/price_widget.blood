@@ -93,10 +93,11 @@ priv fn price_widget(live: LiveWidgetsState, now_s: i64) -> ActiveWidget {
     let fetched: i64 = 0
     let loading = false
     let ttl = STOCK_CACHE_TTL_S
+    let style = live.schedule.locale.numbers
     if rates_crypto_ticker(sym) is .Some(i) {
         let usd = live.rates.table.crypto_usd_per[i]
         if usd > 0.0 && usd != (1.0 / 0.0) {
-            let (amount, _) = crypto_usd_price(usd)
+            let (amount, _) = crypto_usd_price_in(usd, style)
             price = "$amount USD"
         }
         fetched = live.rates.table.crypto_updated_s[i]
@@ -104,7 +105,7 @@ priv fn price_widget(live: LiveWidgetsState, now_s: i64) -> ActiveWidget {
         ttl = RATES_CRYPTO_TTL_S
     } else if sym == p.symbol {
         if p.cents > 0 {
-            price = "${conv_money_symbol(p.currency)}${stock_fmt_amount(p.cents, p.decimals)} ${p.currency}"
+            price = "${conv_money_symbol(p.currency)}${stock_fmt_amount_in(p.cents, p.decimals, style)} ${p.currency}"
         }
         fetched = p.fetched_s
         loading = p.loading
@@ -327,7 +328,7 @@ priv fn app_follow_price(mut st: LauncherState, mut vs: LauncherViewState, host:
     st.live.widgets_cfg.price_symbol = sym.clone()
     st.live.widgets_cfg.slots[idx].enabled = true
     if st.is_live() {
-        save_widget_config(st.home, st.live.widgets_cfg)
+        let _ = save_widget_config(st.home, st.live.widgets_cfg)
         if widgets_follow_stock(st.live.widgets_cfg) {
             if st.live.price.symbol != sym { st.live.price = load_price_cache(st.home, sym) }
             let cached = st.live.stocks.cache.get(stock_cache_key(sym, StockRange.D1)) ?? StockQuote {}

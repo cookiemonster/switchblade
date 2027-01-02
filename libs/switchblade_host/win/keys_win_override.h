@@ -9,7 +9,7 @@ _Static_assert(SB_WIN_VK_TAB == VK_TAB && SB_WIN_VK_DELETE == VK_DELETE
 static bool hk_step_override(const HkConfig *c, const KBDLLHOOKSTRUCT *k, bool down) {
     if (c->overrides.count == 0u && !sb_win_override_has_pending(&h_override)) return false;
     uint32_t mods = 0u;
-    if (down && !c->recorder && !h_hyper_held && c->overrides.count != 0u) {
+    if (down && !c->recorder && c->overrides.count != 0u) {
         mods = hk_other_mods_down(0u);
         if ((k->flags & LLKHF_ALTDOWN) != 0u) mods |= SB_WIN_MOD_ALT;
     }
@@ -21,8 +21,12 @@ static bool hk_step_override(const HkConfig *c, const KBDLLHOOKSTRUCT *k, bool d
         .recorder_active = c->recorder,
         .headless = false,
         .hyper_held = h_hyper_held,
+        .hyper_shift = c->shift != 0u,
+        .is_hyper_key = c->on && k->vkCode == hk_hyper_vk(c->key),
     };
     SbWinOverrideAction act = sb_win_override_step(&h_override, &c->overrides, oev);
+    // Mark Hyperkey chorded so releasing it quickly does not fire its bare-tap action (#1864).
+    if (act.swallow && down && h_hyper_held) h_hyper_chorded = true;
     if (act.send_mask) hk_send_mask();
     if (act.fire_id != 0u && c->host != 0u) {
         (void)blood_ui_post_event(c->host, SWITCHBLADE_EV_HOTKEY, 0u, (int64_t)act.fire_id, 0);

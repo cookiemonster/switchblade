@@ -80,13 +80,19 @@ static inline uint32_t sb_win_vk_mod_bit(uint32_t vk) {
     }
 }
 
-// Maps a HyperkeyKey index (bits 4-5 of switchblade_mac_hyperkey_set config) to its Win32 VK.
-// 0 Caps Lock, 1 Right Ctrl, 2 Right Alt, 3 Right Shift; unknown values fall back to Caps Lock.
+// Maps a HyperkeyKey index (bits 4-7 of switchblade_mac_hyperkey_set config) to its Win32 VK.
+// 0 Caps Lock, 1/5 Right Ctrl (1 keeps stored rcmd configs), 2 Right Alt, 3 Right Shift,
+// 4/6 Left Ctrl, 7 Left Alt, 8 Left Shift; unknown values fall back to Caps Lock.
 static inline uint32_t sb_win_hyper_vk(uint32_t key) {
-    if (key == 1u) return SB_WIN_VK_RCONTROL;
-    if (key == 2u) return SB_WIN_VK_RMENU;
-    if (key == 3u) return SB_WIN_VK_RSHIFT;
-    return SB_WIN_VK_CAPITAL;
+    switch (key) {
+    case 1u: case 5u: return SB_WIN_VK_RCONTROL;
+    case 2u: return SB_WIN_VK_RMENU;
+    case 3u: return SB_WIN_VK_RSHIFT;
+    case 4u: case 6u: return SB_WIN_VK_LCONTROL;
+    case 7u: return SB_WIN_VK_LMENU;
+    case 8u: return SB_WIN_VK_LSHIFT;
+    default: return SB_WIN_VK_CAPITAL;
+    }
 }
 
 // True when at least one opt-in feature requires the shared WH_KEYBOARD_LL hook thread.
@@ -404,13 +410,22 @@ typedef struct {
 
 typedef struct {
     uint32_t vk;
-    uint32_t mods; // exact portable SB_WIN_MOD_* mask currently held
+    uint32_t mods; // exact portable SB_WIN_MOD_* mask currently held in the OS
     bool down;
     bool injected;
     bool recorder_active;
     bool headless;
     bool hyper_held;
+    bool hyper_shift;  // true when Hyperkey's "Include Shift" option is on
+    bool is_hyper_key; // true when `vk` is the configured Hyperkey itself
 } SbWinOverrideEvent;
+
+// Portable SB_WIN_MOD_* bits contributed by holding Hyperkey (Ctrl+Alt+Win, plus optional Shift).
+static inline uint32_t sb_win_hyper_mods(bool include_shift) {
+    uint32_t m = SB_WIN_MOD_CMD | SB_WIN_MOD_ALT | SB_WIN_MOD_CTRL;
+    if (include_shift) m |= SB_WIN_MOD_SHIFT;
+    return m;
+}
 
 typedef struct {
     bool swallow;
@@ -536,7 +551,7 @@ static inline SbWinOverrideAction sb_win_override_step(SbWinOverrideState *st,
         sb_win_override_reset(st);
         return pass;
     }
-    if (sb_win_vk_mod_bit(ev.vk) != 0u) return pass;
+    if (sb_win_vk_mod_bit(ev.vk) != 0u || ev.is_hyper_key) return pass;
 
     if (!ev.down) {
         if (sb_win_override_is_swallowed(st, ev.vk)) {
@@ -546,11 +561,14 @@ static inline SbWinOverrideAction sb_win_override_step(SbWinOverrideState *st,
         return pass;
     }
 
-    if (ev.recorder_active || ev.hyper_held || !map || map->count == 0u) {
+    if (ev.recorder_active || !map || map->count == 0u) {
         sb_win_override_set_swallowed(st, ev.vk, false);
         return pass;
     }
-    uint32_t m = ev.mods & SB_WIN_SUMMON_MOD_MASK;
+    // Hyperkey defers injecting Ctrl+Alt+Win(+Shift) until a chord key passes through, so fold its
+    // virtual modifiers in here for matching while only masking Win/Alt actually down in the OS (#1864).
+    uint32_t os_mods = ev.mods & SB_WIN_SUMMON_MOD_MASK;
+    uint32_t m = os_mods | (ev.hyper_held ? sb_win_hyper_mods(ev.hyper_shift) : 0u);
     if (sb_win_override_hard_blocked(ev.vk, m)) {
         sb_win_override_set_swallowed(st, ev.vk, false);
         return pass;
@@ -564,6 +582,6 @@ static inline SbWinOverrideAction sb_win_override_step(SbWinOverrideState *st,
         return (SbWinOverrideAction){ .swallow = true, .send_mask = false, .fire_id = 0u };
     }
     sb_win_override_set_swallowed(st, ev.vk, true);
-    bool mask = (m & (SB_WIN_MOD_CTRL | SB_WIN_MOD_ALT)) != 0u;
+    bool mask = (os_mods & (SB_WIN_MOD_CTRL | SB_WIN_MOD_ALT)) != 0u;
     return (SbWinOverrideAction){ .swallow = true, .send_mask = mask, .fire_id = id };
 }

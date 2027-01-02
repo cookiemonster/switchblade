@@ -36,6 +36,10 @@ pub struct AudioDevice {
     /// Opaque 32-char lowercase hex SHA-256 prefix (128 bits) of the domain-separated CoreAudio
     /// device UID; empty for legacy 6-column rows, non-macOS hosts, and synthetic fixtures.
     pub uid_hash: str = ""
+    /// Opaque 32-char lowercase hex fingerprint of a physical device container (for example,
+    /// Windows DEVPKEY_Device_ContainerId) used solely to pair output and input endpoints of one
+    /// headset without affecting per-endpoint identity or ignore lists.
+    pub group_hash: str = ""
 }
 
 pub struct AudioState {
@@ -156,6 +160,7 @@ pub fn AudioState.parse_tsv(mut a: AudioState, raw: str) {
                 let dir = if cols[2] == "in" { AudioDirection.Input } else { AudioDirection.Output }
                 let dev = audio_dev(id.to_u32(), dir, cols[3] == "1", audio_transport_from_wire(cols[4]), cols[5])
                 if cols.len() >= 7 && audio_is_uid_hash(cols[6]) { dev.uid_hash = cols[6].clone() }
+                if cols.len() >= 8 && audio_is_uid_hash(cols[7]) { dev.group_hash = cols[7].clone() }
                 devs.push(dev)
             }
         }

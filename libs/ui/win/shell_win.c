@@ -751,6 +751,7 @@ typedef struct WinShell {
     size_t            icon_clips_cap;
     UiWinIconAtlas   *icon_atlas;
     uint64_t          icon_atlas_dev_gen;
+    uint32_t          icon_atlas_dim;
     bool              icon_atlas_uploaded;
     ImageInst        *icon_imgs;
     size_t            icon_imgs_cap;
@@ -2221,6 +2222,21 @@ static inline LRESULT def_window_proc_unborrowed(
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+static HCURSOR win_cursor_for_client_point(WinShell *s, HWND hwnd, POINT client_pt) {
+    HCURSOR arrow = LoadCursorW(NULL, IDC_ARROW);
+    if (!s) return arrow;
+    if (s->hcursor && s->hcursor != arrow) return s->hcursor;
+    RECT cr = { 0 };
+    if (!hwnd || !GetClientRect(hwnd, &cr) || !PtInRect(&cr, client_pt)) return arrow;
+    bool hit = false;
+    AcquireSRWLockShared(&s->a11y_mu);
+    if (s->a11y) {
+        hit = ui_win_a11y_hits_text_field(s->a11y, (double)client_pt.x, (double)client_pt.y);
+    }
+    ReleaseSRWLockShared(&s->a11y_mu);
+    return hit ? LoadCursorW(NULL, IDC_IBEAM) : arrow;
+}
+
 static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     UiHostBorrow wb __attribute__((cleanup(ui_host_borrow_end))) = { &g_shells, 0uLL, NULL };
     if (msg == WM_NCCREATE) {
@@ -2542,7 +2558,11 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 
         case WM_SETCURSOR:
             if (LOWORD(lp) == HTCLIENT) {
-                SetCursor(s->hcursor ? s->hcursor : LoadCursorW(NULL, IDC_ARROW));
+                POINT pt = { 0, 0 };
+                HCURSOR cur = (GetCursorPos(&pt) && ScreenToClient(hwnd, &pt))
+                    ? win_cursor_for_client_point(s, hwnd, pt)
+                    : (s->hcursor ? s->hcursor : LoadCursorW(NULL, IDC_ARROW));
+                SetCursor(cur);
                 return TRUE;
             }
             return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
@@ -3794,6 +3814,8 @@ static void destroy_shell(WinShell *s, bool save_png) {
     if (s->icon_atlas) {
         blood_win_icon_atlas_destroy(s->icon_atlas);
         s->icon_atlas = NULL;
+        s->icon_atlas_dim = 0u;
+        s->icon_atlas_uploaded = false;
     }
     free(s->icon_imgs);
     free(s->icon_fallback);
@@ -4186,6 +4208,15 @@ static bool win_cursor_in_client(HWND hwnd) {
     return SendMessageW(hwnd, WM_NCHITTEST, 0u, MAKELPARAM(pt.x, pt.y)) == HTCLIENT;
 }
 
+static void win_refresh_client_cursor(WinShell *s) {
+    if (!s || s->headless || !s->hwnd || s->owner_tid != GetCurrentThreadId()) return;
+    if (!win_cursor_in_client(s->hwnd)) return;
+    POINT pt = { 0, 0 };
+    if (!GetCursorPos(&pt) || !ScreenToClient(s->hwnd, &pt)) return;
+    HCURSOR want = win_cursor_for_client_point(s, s->hwnd, pt);
+    if (want && GetCursor() != want) SetCursor(want);
+}
+
 uint64_t ui_win_post_wake(uint64_t host) {
     BORROW_SHELL(s, host);
     if (!s) return 0uLL;
@@ -4477,7 +4508,8 @@ uint64_t blood_ui_adopt(uint64_t host) {
     HCURSOR arrow = LoadCursorW(NULL, IDC_ARROW);
     HCURSOR prev_cursor = s->hcursor;
     s->hcursor = arrow;
-    if (!s->headless && s->hwnd && s->hcursor != prev_cursor && win_cursor_in_client(s->hwnd)) SetCursor(arrow);
+    if (!s->headless && s->hwnd && (s->hcursor != prev_cursor || GetCursor() != arrow)
+        && win_cursor_in_client(s->hwnd)) SetCursor(arrow);
     UiWinA11y *fresh_a11y = ui_win_a11y_create(s->title, on_a11y_action, s);
     AcquireSRWLockExclusive(&s->a11y_mu);
     AcquireSRWLockExclusive(&s->mu);
@@ -4602,7 +4634,19 @@ uint64_t blood_ui_set_visible(uint64_t host, uint64_t visible) {
         if (s->is_panel) s->has_presented = false;
         if (s->cloaked) set_shell_cloaked(s, false);
         s->hidden_trim_pending = false;
-        if (s->gpu && !s->in_present) ui_gpu_trim(s->gpu);
+        if (!s->in_present) {
+            // Once the icon atlas grows past its initial 1024x1024 (4 MiB CPU + 4 MiB GPU) to
+            // 2048x2048 (16 MiB + 16 MiB), release it while hidden so the next frame starts fresh
+            // at 1024x1024. Keep the initial 1024x1024 atlas warm across ordinary hides.
+            if (s->icon_atlas && s->icon_atlas_dim > 1024u) {
+                blood_win_icon_atlas_destroy(s->icon_atlas);
+                s->icon_atlas = NULL;
+                s->icon_atlas_dim = 0u;
+                s->icon_atlas_uploaded = false;
+                if (s->gpu) (void)ui_gpu_clear_external_texture(s->gpu, UI_WIN_ICON_ATLAS_SLOT);
+            }
+            if (s->gpu) ui_gpu_trim(s->gpu);
+        }
         return 1uLL;
     }
 
@@ -4849,7 +4893,16 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
         // clears hidden_trim_pending without dropping its targets.
         if (s->hidden_trim_pending && !s->in_present) {
             s->hidden_trim_pending = false;
-            if (s->hidden && s->gpu) ui_gpu_trim(s->gpu);
+            if (s->hidden) {
+                if (s->icon_atlas && s->icon_atlas_dim > 1024u) {
+                    blood_win_icon_atlas_destroy(s->icon_atlas);
+                    s->icon_atlas = NULL;
+                    s->icon_atlas_dim = 0u;
+                    s->icon_atlas_uploaded = false;
+                    if (s->gpu) (void)ui_gpu_clear_external_texture(s->gpu, UI_WIN_ICON_ATLAS_SLOT);
+                }
+                if (s->gpu) ui_gpu_trim(s->gpu);
+            }
         }
         // Honor longer idle waits (e.g. 10 s / 60 s while hidden) instead of waking every 2 s;
         // hotkeys, messages, cross-thread events and close all signal MsgWaitForMultipleObjectsEx.
@@ -5157,7 +5210,10 @@ static const WinIconMap k_win_icon_map[] = {
     { "tray",                       "\xEE\xA3\xB1", "=", true },               // E8F1 Library / =
     { "arrow.triangle.2.circlepath",              "\xEE\xA2\x95", "\xE2\x86\xBB", true }, // E895 Sync / ↻
     { "arrow.up.and.down",                        "\xEE\xA3\x8B", "\xE2\x86\x95", true }, // E8CB Sort / ↕
+    { "arrow.up.forward.square",                  "\xEE\xA2\xA7", "\xE2\x86\x97", true }, // E8A7 OpenInNewWindow / ↗
     { "arrow.up.right.square",                    "\xEE\xA2\xA7", "\xE2\x86\x97", true }, // E8A7 OpenInNewWindow / ↗
+    { "cup.and.saucer.fill",                      "\xEE\xB0\xB2", "\xE2\x98\x95", true }, // EC32 Cafe / cup
+    { "dollarsign.circle",                        "\xEE\xA3\x87", "$",            true }, // E8C7 PaymentCard / $
     { "arrow.uturn.backward",                     "\xEE\x9E\xA7", "\xE2\x86\xA9", true }, // E7A7 Undo / ↩
     { "arrow.uturn.backward.square",              "\xEE\xA5\x84", "\xE2\x86\xA9", true }, // E944 ReturnToWindow / ↩
     { "return",                                   "\xEE\x9D\x91", "\xE2\x86\xB5", true }, // E751 ReturnKey / ↵
@@ -5442,6 +5498,7 @@ static void win_lower_icons_atlas(
     if (!blood_win_icon_provider_present()) return;
     if (!s->icon_atlas) {
         s->icon_atlas = blood_win_icon_atlas_create();
+        s->icon_atlas_dim = 0u;
         s->icon_atlas_uploaded = false;
         if (!s->icon_atlas) return;
     }
@@ -5552,6 +5609,7 @@ static void win_lower_icons_atlas(
         bool full = false;
         const uint8_t *px = blood_win_icon_atlas_take_dirty_rect(
             s->icon_atlas, force_upload, &dim, &dx, &dy, &dw, &dh, &full);
+        if (dim > 0u) s->icon_atlas_dim = dim;
         if (px && dim > 0u && dw > 0u && dh > 0u) {
             uint32_t rx = (force_upload || full) ? 0u : dx;
             uint32_t ry = (force_upload || full) ? 0u : dy;
@@ -6420,6 +6478,7 @@ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
     resize_hwnd_for_shell(s);
     if (!win_shell_alive(s)) return 0uLL;
     resize_gpu_for_shell(s);
+    win_refresh_client_cursor(s);
     return 1uLL;
 }
 
@@ -6813,6 +6872,7 @@ uint64_t blood_ui_a11y_update(
         ) ? 1uLL : 0uLL;
     }
     ReleaseSRWLockShared(&s->a11y_mu);
+    if (ok != 0uLL) win_refresh_client_cursor(s);
     return ok;
 }
 

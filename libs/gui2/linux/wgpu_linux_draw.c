@@ -378,6 +378,7 @@ static void upload_atlas_dirty(WGPUQueue queue, WGPUTexture tex, const uint8_t *
 uint64_t gui2_linux_gpu_render(
     Gui2LinuxGpu *g,
     const QuadInst *quads, uint32_t quad_count,
+    const TriInst *tris, uint64_t tri_count,
     const IconRun *icons, uint32_t icon_count,
     const TextRun *runs, uint32_t run_count,
     const uint8_t *text_bytes, uint64_t text_len,
@@ -411,6 +412,25 @@ uint64_t gui2_linux_gpu_render(
         sn = out;
     }
     if (sn) wgpuQueueWriteBuffer(g->queue, g->stroke_buf, 0, strokes, (size_t)sn * sizeof(StrokeInst));
+
+    // Partition triangles into base and overlay layers matching metal_mac.m, failing closed on bad clips.
+    uint32_t base_t_count = 0u, ov_t_count = 0u;
+    if (tris && tri_count > 0u) {
+        uint32_t tn = 0u;
+        for (uint64_t i = 0; i < tri_count && tn < MAX_TRIS; i++) {
+            if ((tris[i].meta[1] & 4u) == 0u && clip_ok(tris[i].meta[0], frame_clips)) {
+                g->tri_scratch[tn++] = tris[i];
+            }
+        }
+        base_t_count = tn;
+        for (uint64_t i = 0; i < tri_count && tn < MAX_TRIS; i++) {
+            if ((tris[i].meta[1] & 4u) != 0u && clip_ok(tris[i].meta[0], frame_clips)) {
+                g->tri_scratch[tn++] = tris[i];
+            }
+        }
+        ov_t_count = tn - base_t_count;
+        if (tn > 0u) wgpuQueueWriteBuffer(g->queue, g->tri_buf, 0, g->tri_scratch, (size_t)tn * sizeof(TriInst));
+    }
 
     // Partition images into base and overlay layers matching metal_mac.m, failing closed on bad clips.
     uint32_t base_img_count = 0u, ov_img_count = 0u;
@@ -593,6 +613,10 @@ uint64_t gui2_linux_gpu_render(
             wgpuRenderPassEncoderSetPipeline(rp, g->quad_pso);
             wgpuRenderPassEncoderDraw(rp, 6, hud_q_count, 0, hud_q_start);
         }
+        if (base_t_count > 0) {
+            wgpuRenderPassEncoderSetPipeline(rp, g->tri_pso);
+            wgpuRenderPassEncoderDraw(rp, 6, base_t_count, 0, 0);
+        }
         if (base_img_count > 0) {
             draw_images(g, rp, 0u, base_img_count);
         }
@@ -678,7 +702,7 @@ uint64_t gui2_linux_gpu_render(
     }
 
     // Pass 3: Overlay layer (footer keycaps, Cmd+K actions popover quads + icons + glyphs)
-    if (sn > base_s_count || ov_q_count > 0 || ov_img_count > 0 || ov_i_count > 0 || ov_g_count > 0) {
+    if (sn > base_s_count || ov_q_count > 0 || ov_t_count > 0 || ov_img_count > 0 || ov_i_count > 0 || ov_g_count > 0) {
         WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
         ca.view = g->target_view; ca.loadOp = WGPULoadOp_Load; ca.storeOp = WGPUStoreOp_Store;
         WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
@@ -688,6 +712,10 @@ uint64_t gui2_linux_gpu_render(
         if (ov_q_count > 0) {
             wgpuRenderPassEncoderSetPipeline(rp, g->quad_pso);
             wgpuRenderPassEncoderDraw(rp, 6, ov_q_count, 0, ov_q_start);
+        }
+        if (ov_t_count > 0) {
+            wgpuRenderPassEncoderSetPipeline(rp, g->tri_pso);
+            wgpuRenderPassEncoderDraw(rp, 6, ov_t_count, 0, base_t_count);
         }
         if (ov_img_count > 0) {
             draw_images(g, rp, base_img_count, ov_img_count);

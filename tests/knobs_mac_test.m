@@ -22,6 +22,14 @@ int main(void) {
         assert((cleared & KNOB_LIGHT_APPEARANCE_BIT) != 0u);
         assert(((cleared >> 14) & 7u) == 2u);
 
+        // Bit 24 marks an explicit RGB so pure black #000000 stays distinct from unset 0.
+        assert(knobs_unpack_rgb(0u, 0x0E0E0Eu) == 0x0E0E0Eu);
+        assert(knobs_pack_rgb(0x000000u) == KNOB_RGB_SET_BIT);
+        assert(knobs_unpack_rgb(knobs_pack_rgb(0x000000u), 0x0E0E0Eu) == 0x000000u);
+        assert(knobs_unpack_rgb(knobs_pack_rgb(0x000000u), 0xF2F2F2u) == 0x000000u);
+        assert(knobs_unpack_rgb(knobs_pack_rgb(0x010203u), 0x0E0E0Eu) == 0x010203u);
+        assert((knobs_pack_rgb(kTintSwatches[0].fill_rgb) & KNOB_RGB_MASK) == kTintSwatches[0].fill_rgb);
+
         // Saved ID classification: 4..9 and 16..1023 only.
         assert(!knobs_is_saved_preset_id(0u));
         assert(!knobs_is_saved_preset_id(1u));

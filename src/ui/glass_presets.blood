@@ -267,7 +267,8 @@ pub fn GlassSlots.step(slots: GlassSlots, cur: GlassConfig, forward: bool) -> Gl
         .None => 0,
         .Some(i) => if forward { (i + 1) % chips.len() } else { (i + chips.len() - 1) % chips.len() },
     }
-    GlassSlots.select(slots, chips[next_idx].id) ?? GlassConfig.for_preset_in(GlassPreset.Dusk, slots.theme)
+    let next = GlassSlots.select(slots, chips[next_idx].id) ?? GlassConfig.for_preset_in(GlassPreset.Dusk, slots.theme)
+    if glass_is_builtin(next.preset) { GlassConfig { backdrop: cur.backdrop, ..next } } else { next }
 }
 
 /// Compact `<id>\t<name>\n` list pushed to the native macOS Glass Studio panel.
@@ -405,12 +406,27 @@ priv fn app_sync_glass(mut st: LauncherState, host: HostHandle) needs { Panel } 
     st.panel.glass_backdrop_applied = host_sync_glass(host, st.panel.custom_theme.apply_glass(st.panel.glass), st.panel.glass_slots)
 }
 
-priv fn app_apply_glass_preset(mut st: LauncherState, host: HostHandle, g: GlassConfig) needs { AppServices } {
-    st.panel.glass = g
-    st.panel.glass_slots.editing_id = match g.preset {
-        GlassPreset.Saved { id } => if GlassSlots.has_id(st.panel.glass_slots, id.to_u64()) { id.to_u64() } else { 0 },
-        _ => 0,
+/// Read the active glass back from the native host, stripping unchanged `theme.toml` overlays.
+priv fn app_read_glass(st: LauncherState, host: HostHandle) -> GlassConfig needs { Panel } {
+    st.panel.custom_theme.unapply_glass(host_read_glass(host, st.panel.glass), st.panel.glass)
+}
+
+priv fn glass_editing_id_for(slots: GlassSlots, preset: GlassPreset) -> u64 {
+    match preset {
+        GlassPreset.Saved { id } => if GlassSlots.has_id(slots, id.to_u64()) { id.to_u64() } else { 0 }
+        _ => 0
     }
+}
+
+/// Align `editing_id` with the active preset and push the updated glass to the native window.
+priv fn app_sync_glass_preset(mut st: LauncherState, host: HostHandle) needs { Panel } {
+    st.panel.glass_slots.editing_id = glass_editing_id_for(st.panel.glass_slots, st.panel.glass.preset)
+    app_sync_glass(mut st, host)
+}
+
+priv fn app_apply_glass_preset(mut st: LauncherState, host: HostHandle, g: GlassConfig) needs { AppServices } {
+    st.panel.glass = if glass_is_builtin(g.preset) { GlassConfig { backdrop: st.panel.glass.backdrop, ..g } } else { g }
+    st.panel.glass_slots.editing_id = glass_editing_id_for(st.panel.glass_slots, g.preset)
     if st.is_live() {
         let _ = save_glass_config(st.home, st.panel.glass_slots, st.panel.glass)
     }
@@ -467,7 +483,7 @@ priv fn app_glass_new_preset(mut st: LauncherState, host: HostHandle, raw_name: 
         app_set_toast(mut st, "Couldn't save preset", now_ns)
         return ()
     }
-    let cur = host_read_glass(host, st.panel.glass)
+    let cur = app_read_glass(st, host)
     let prev_slots = st.panel.glass_slots.clone()
     let prev_glass = st.panel.glass
     match GlassSlots.add_preset(mut st.panel.glass_slots, raw_name, cur) {
@@ -481,7 +497,7 @@ priv fn app_glass_save_preset(mut st: LauncherState, host: HostHandle, target_id
         app_set_toast(mut st, "Couldn't save preset", now_ns)
         return ()
     }
-    let cur = host_read_glass(host, st.panel.glass)
+    let cur = app_read_glass(st, host)
     let prev_slots = st.panel.glass_slots.clone()
     let prev_glass = st.panel.glass
     let saved: Option<GlassConfig> = if target_id > 0 {
@@ -543,8 +559,10 @@ priv fn app_glass_delete_preset(mut st: LauncherState, host: HostHandle, id: u64
         st.panel.glass_slots.has_presets_file = true
         st.panel.glass_slots.migrated_legacy = false
     }
-    if glass_preset_id(st.panel.glass.preset) == id {
-        st.panel.glass = GlassConfig.for_preset_in(GlassPreset.Dusk, st.panel.glass_slots.theme)
+    let was_active = glass_preset_id(st.panel.glass.preset) == id
+        || (st.panel.glass.preset is GlassPreset.Custom && prev_slots.editing_id == id)
+    if was_active {
+        st.panel.glass = GlassConfig { backdrop: st.panel.glass.backdrop, ..GlassConfig.for_preset_in(GlassPreset.Dusk, st.panel.glass_slots.theme) }
         st.panel.glass_slots.editing_id = 0
         if st.is_live() {
             let _ = save_glass_config(st.home, st.panel.glass_slots, st.panel.glass)
@@ -558,7 +576,7 @@ priv fn app_glass_delete_preset(mut st: LauncherState, host: HostHandle, id: u64
 priv fn app_handle_glass_menu(mut st: LauncherState, host: HostHandle, kind: HostMenuEvent, arg: i32, now_ns: u64) needs { AppServices } {
     match kind {
         HostMenuEvent.GlassChanged => {
-            st.panel.glass = host_read_glass(host, st.panel.glass)
+            st.panel.glass = app_read_glass(st, host)
             app_clear_toast(mut st)
             st.dirty = true
         }
@@ -578,7 +596,7 @@ priv fn app_handle_glass_menu(mut st: LauncherState, host: HostHandle, kind: Hos
             if arg > 0 { app_glass_delete_preset(mut st, host, arg.to_u64(), now_ns) }
         }
         HostMenuEvent.GlassCopy => {
-            st.panel.glass = host_read_glass(host, st.panel.glass)
+            st.panel.glass = app_read_glass(st, host)
             let name = st.panel.glass_slots.preset_name(st.panel.glass.preset)
             let summary = GlassConfig.copy_summary(st.panel.glass, name)
             app_copy_to_clipboard(mut st, host, summary, "Copied glass values", now_ns)
